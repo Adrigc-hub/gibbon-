@@ -12,6 +12,12 @@ Each remix includes its source and license. Audio remixing is limited to one req
 
 To retain the selected channel across Railway redeploys, mount a persistent volume and set `DATA_DIR` to its mount path.
 
+## Auto-replies and AFK
+
+The bot includes 50 additional editable English auto-replies for common Beta, Staff, application, and server questions. Administrators can use `/auto-reply-edit`, choose a reply key from the suggestions, and enter the replacement text.
+
+Members can use `/afk reason:<reason>` to add `[AFK]` to their server nickname. The bot removes it when they next speak and shows up to 25 recent messages they missed with jump buttons. The bot needs permission to manage nicknames.
+
 ## Run
 
 Set `DISCORD_TOKEN` and `CLIENT_ID`, then run `npm start`. Run `npm test` to verify audio catalog searches and remixing.
