@@ -53,10 +53,10 @@ function assertWav(buffer, durationSeconds) {
   assert.ok(buffer.subarray(44).some((sample) => sample !== 0));
 }
 
-test('only HTTPS CC0 or public-domain WAVs from supported providers are eligible', () => {
+test('only HTTPS CC0 or public-domain WAVs from Wikimedia Commons are eligible', () => {
   const results = [
     createAsset(),
-    createAsset({ license: 'pdm', url: 'https://cdn.freesound.org/sounds/example.wav' }),
+    createAsset({ license: 'pdm' }),
     createAsset({ license: 'by' }),
     createAsset({ filetype: 'mp3' }),
     createAsset({ url: 'http://upload.wikimedia.org/audio/track.wav' }),
@@ -74,45 +74,55 @@ test('licensed WAV clips are trimmed, crossfaded, and resampled to the requested
   assert.deepEqual(first, repeat);
 });
 
-test('catalog search requests only CC0/public-domain WAV music and returns source attribution', async () => {
-  const originalClientId = process.env.OPENVERSE_CLIENT_ID;
-  const originalClientSecret = process.env.OPENVERSE_CLIENT_SECRET;
-  process.env.OPENVERSE_CLIENT_ID = 'test-client';
-  process.env.OPENVERSE_CLIENT_SECRET = 'fake';
+test('Commons search needs no credentials and returns licensed WAV source attribution', async () => {
   const sourceWav = createTestWav();
-  const asset = createAsset();
+  const page = {
+    title: 'File:Open piano loop.wav',
+    imageinfo: [{
+      url: 'https://upload.wikimedia.org/audio/open-loop.wav',
+      mime: 'audio/wav',
+      size: 1000,
+      extmetadata: {
+        LicenseShortName: { value: 'CC0' },
+        LicenseUrl: { value: 'https://creativecommons.org/publicdomain/zero/1.0/' },
+        Artist: { value: '<a href="https://commons.wikimedia.org/wiki/User:Creator">Open Creator</a>' }
+      }
+    }]
+  };
   const requested = [];
   const fetchFn = async (url, options = {}) => {
     const requestUrl = new URL(url);
     requested.push({ url: requestUrl, options });
-    if (requestUrl.pathname.endsWith('/auth_tokens/token/')) {
-      return new Response(JSON.stringify({ access_token: 't', expires_in: 3600 }), {
-        headers: { 'content-type': 'application/json' }
-      });
-    }
-    if (requestUrl.pathname.endsWith('/audio/')) {
-      return new Response(JSON.stringify({ results: [asset] }), {
+    if (requestUrl.hostname === 'commons.wikimedia.org') {
+      return new Response(JSON.stringify({ query: { pages: [
+        {
+          ...page,
+          imageinfo: [{
+            ...page.imageinfo[0],
+            extmetadata: { LicenseShortName: { value: 'CC BY 4.0' } }
+          }]
+        },
+        page
+      ] } }), {
         headers: { 'content-type': 'application/json' }
       });
     }
     return new Response(sourceWav, { headers: { 'content-length': `${sourceWav.length}` } });
   };
 
-  try {
-    const result = await createCatalogAudio('gentle piano music', 'music', 10, 123, fetchFn);
-    assertWav(result.audio, 10);
-    assert.equal(result.source.title, 'Open piano loop');
-    const searchRequest = requested.find(({ url }) => url.pathname.endsWith('/audio/'));
-    assert.equal(searchRequest.url.searchParams.get('license'), 'cc0,pdm');
-    assert.equal(searchRequest.url.searchParams.get('extension'), 'wav');
-    assert.equal(searchRequest.url.searchParams.get('categories'), 'music');
-    assert.equal(searchRequest.options.headers.Authorization, 'Bearer t');
-  } finally {
-    if (originalClientId === undefined) delete process.env.OPENVERSE_CLIENT_ID;
-    else process.env.OPENVERSE_CLIENT_ID = originalClientId;
-    if (originalClientSecret === undefined) delete process.env.OPENVERSE_CLIENT_SECRET;
-    else process.env.OPENVERSE_CLIENT_SECRET = originalClientSecret;
-  }
+  const result = await createCatalogAudio('gentle piano music', 'music', 10, 123, fetchFn);
+  assertWav(result.audio, 10);
+  assert.equal(result.source.title, 'Open piano loop.wav');
+  assert.equal(result.source.creator, 'Open Creator');
+  assert.equal(result.source.license, 'cc0');
+  const searchRequest = requested[0];
+  assert.equal(searchRequest.url.hostname, 'commons.wikimedia.org');
+  assert.equal(searchRequest.url.searchParams.get('action'), 'query');
+  assert.match(searchRequest.url.searchParams.get('gsrsearch'), /gentle piano music filemime:audio\/wav/);
+  assert.equal(searchRequest.url.searchParams.get('iiprop'), 'url|mime|size|extmetadata');
+  assert.equal(searchRequest.options.headers?.Authorization, undefined);
+  assert.match(searchRequest.options.headers['User-Agent'], /^GibbonDiscordBot\//);
+  assert.match(requested[1].options.headers['User-Agent'], /^GibbonDiscordBot\//);
 });
 
 test('mixer rejects malformed WAV files', () => {
