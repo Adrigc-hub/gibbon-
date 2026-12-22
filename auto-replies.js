@@ -336,6 +336,156 @@ const AUTO_REPLY_DEFINITIONS = [
     title: '📢 Application Announcements',
     text: 'Application openings are announced here. Check the pinned messages and announcements channel for details.',
     matchers: [/\b(where|how)\b.*\b(see|find|get)\b.*\b(apps?|applications?)\b/]
+  },
+  {
+    key: 'how_get_mod',
+    title: '🛡️ How to Become a Moderator',
+    text: 'Moderator openings are announced through the official application process. Check the announcements channel and wait for a Staff or Moderator application to open.',
+    matchers: [/\bhow\b.*\b(get|become|join|be)\b.*\b(mod|moderator|staff)\b/, /\bcan i\b.*\bbecome\b.*\b(mod|moderator|staff)\b/]
+  },
+  {
+    key: 'how_get_beta',
+    title: '🎮 How to Get Beta Access',
+    text: 'Beta access is available through an official application when one is open. Watch announcements and follow only the server’s posted instructions.',
+    matchers: [/\bhow\b.*\b(get|join|become|be)\b.*\b(beta|tester)\b/, /\bcan i\b.*\b(beta|tester)\b/]
+  },
+  {
+    key: 'trial_mod',
+    title: '🧭 Trial Moderator Roles',
+    text: 'Any trial or temporary Moderator role is assigned by the server team. It cannot be purchased or requested.',
+    matchers: [/\b(trial|temporary|trainee)\b.*\b(mod|moderator|staff)\b/]
+  },
+  {
+    key: 'staff_volunteer',
+    title: '🤝 Volunteering for Staff',
+    text: 'The team accepts staff applications only during official recruitment periods. Volunteer interest can wait until an announcement opens.',
+    matchers: [/\b(volunteer|help out)\b.*\b(staff|mod|moderator)\b/]
+  },
+  {
+    key: 'moderation_application',
+    title: '⚖️ Moderation Application',
+    text: 'For a moderation application, read the official announcement and answer honestly. There is no special shortcut or private form.',
+    matchers: [/\b(moderation|moderator|mod)\b.*\b(application|apply|apply for)\b/]
+  },
+  {
+    key: 'staff_response',
+    title: '📬 Waiting for a Staff Answer',
+    text: 'Staff responses take time. Please avoid repeated pings or DMs and wait for the contact method listed in the application.',
+    matchers: [/\b(staff|mod|moderator)\b.*\b(reply|respond|answer)\b/]
+  },
+  {
+    key: 'partner_application',
+    title: '🤝 Partner Applications',
+    text: 'Partner requirements are separate from staff applications. Check the partnership or server announcement channel for current details.',
+    matchers: [/\b(partner|partnership)\b.*\b(apply|application|link|open)\b/]
+  },
+  {
+    key: 'creator_application',
+    title: '🎨 Creator Applications',
+    text: 'Creator and media-team openings will be announced by the server. Only use the official application linked in that announcement.',
+    matchers: [/\b(creator|content creator|media team)\b.*\b(apply|application|join)\b/]
+  },
+  {
+    key: 'beta_invite',
+    title: '📩 Beta Invitations',
+    text: 'Beta invitations are sent through the official process. Do not share account details or trust unsolicited invite links.',
+    matchers: [/\b(beta|tester)\b.*\b(invite|invited|dm|direct message)\b/]
+  },
+  {
+    key: 'betatester_requirements',
+    title: '🧪 Beta Testing Requirements',
+    text: 'Beta testers may need specific devices, activity, or feedback habits. Read the current Beta announcement for exact requirements.',
+    matchers: [/\b(beta|tester)\b.*\b(need|require|how much|devices?)\b/]
+  },
+  {
+    key: 'beta_feedback_channel',
+    title: '📝 Beta Feedback',
+    text: 'Post Beta feedback in the designated testing or feedback channel and include clear details about the issue.',
+    matchers: [/\bwhere\b.*\b(send|post|give)\b.*\b(beta|test)\b.*\b(feedback|bug|report)\b/]
+  },
+  {
+    key: 'app_status',
+    title: '📊 Application Status',
+    text: 'Application decisions are usually shared only through the method stated in the official announcement. Please avoid asking staff repeatedly.',
+    matchers: [/\b(my|the)\b.*\b(app|application)\b.*\b(status|accepted|selected|approved|denied)\b/]
+  },
+  {
+    key: 'after_rejection',
+    title: '💛 After an Application',
+    text: 'If your application was unsuccessful, reflect on the feedback if one is provided and apply again only when a future application opens.',
+    matchers: [/\bafter\b.*\b(rejected|denied|declined|not selected)\b/]
+  },
+  {
+    key: 'staff_application_age',
+    title: '🔞 Staff Application Age',
+    text: 'The minimum age for staff roles is listed in the official application if it applies. Do not assume the age requirement.',
+    matchers: [/\b(age|old)\b.*\b(staff|mod|moderator|application)\b/, /\b(staff|mod|moderator)\b.*\b(age|minimum)\b/]
+  },
+  {
+    key: 'staff_timezone',
+    title: '🌍 Staff Time Zones',
+    text: 'Staff availability is reviewed across time zones, but you should mention your genuine schedule in the official application.',
+    matchers: [/\b(timezone|time zone|country|location)\b.*\b(staff|mod|moderator)\b/]
+  },
+  {
+    key: 'staff_communication',
+    title: '🎙️ Staff Communication',
+    text: 'Clear, respectful communication is important for staff work. Your application and later interview explain the expectations.',
+    matchers: [/\b(communication|speak|talking)\b.*\b(staff|mod|moderator)\b/]
+  },
+  {
+    key: 'application_format',
+    title: '🧾 Application Format',
+    text: 'Use the format from the official application announcement. Do not paste a blank template or answer in the wrong channel.',
+    matchers: [/\b(app|application)\b.*\b(format|template|questions)\b/]
+  },
+  {
+    key: 'application_edit',
+    title: '✏️ Editing an Application',
+    text: 'If an application allows editing, use the link or form instructions. If not, contact the listed team instead of submitting duplicates.',
+    matchers: [/\b(edit|change|update)\b.*\b(app|application|submission)\b/]
+  },
+  {
+    key: 'staff_rules',
+    title: '📚 Staff Rules',
+    text: 'Staff members are expected to follow both server rules and private team guidance. Team responsibilities are explained after selection.',
+    matchers: [/\b(rules|code)\b.*\b(staff|mod|moderator)\b/]
+  },
+  {
+    key: 'role_conflict',
+    title: '⚔️ Role Conflicts',
+    text: 'You can mention any role-conflict concern privately in the official staff process. Do not ask individual staff in public.',
+    matchers: [/\b(conflict|bias|friends|friend)\b.*\b(staff|mod|moderator)\b/]
+  },
+  {
+    key: 'staff_payout',
+    title: '💵 Staff Compensation',
+    text: 'Compensation is only confirmed in an official staff or Moderator announcement. Be cautious of anyone promising payment privately.',
+    matchers: [/\b(staff|mod|moderator)\b.*\b(paid|payment|salary|money|pay)\b/]
+  },
+  {
+    key: 'staff_appeal',
+    title: '🛡️ Staff Appeals',
+    text: 'Use the server’s official appeal or report process for staff concerns. Keep evidence and communicate respectfully.',
+    matchers: [/\b(appeal|report)\b.*\b(staff|mod|moderator)\b/]
+  },
+  {
+    key: 'beta_device',
+    title: '📱 Beta Devices',
+    text: 'Supported Beta devices are listed in the official testing announcement. Using an unsupported device may not give access.',
+    matchers: [/\b(beta|test)\b.*\b(device|phone|pc|android|ios)\b/]
+  },
+  {
+    key: 'beta_patch',
+    title: '🔄 Beta Updates',
+    text: 'Beta patches and testing updates are posted in the official Beta channels or announcements.',
+    matchers: [/\b(beta|test)\b.*\b(patch|update|build|version)\b/]
+  },
+  {
+    key: 'community_help',
+    title: '🆘 Community Help',
+    text: 'Describe your issue clearly in the help channel and include screenshots or steps if they are relevant.',
+    matchers: [/\b(where|how)\b.*\b(get|ask|find)\b.*\b(community help|community support|help)\b/]
   }
 ];
 

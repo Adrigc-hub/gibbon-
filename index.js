@@ -29,6 +29,10 @@ const {
   formatAfkReturn,
   parseAfkButtonId
 } = require('./afk-utils');
+const {
+  memberTimerEmbedText,
+  memberTimerReached
+} = require('./member-timer');
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
@@ -43,14 +47,15 @@ const DEFAULT_DB = {
   songCreationChannels: {},
   autoReplies: DEFAULT_AUTO_REPLIES,
   afk: {},
+  memberTimers: {},
   users: {}
 };
 
 const LEGACY_AUTO_REPLIES = {
-  beta_how: '🎮 want to join beta team? 🎮\nCheck if apps are open and if they are apply with "/apply" now',
-  staff_how: '🛡️ want to join the staff team?\nCheck if apps are open and if they are apply with "/apply" now',
+  beta_how: '🎮 want to join beta team? 🎮\nCheck if applications are open and follow the official announcement.',
+  staff_how: '🛡️ want to join the staff team?\nCheck if applications are open and follow the official announcement.',
   release: "the game doesn't have a specific date for the release, check announcements for more information",
-  beg_role: 'pls dont beg for beta or staff, apply with "/apply" if apps are open but don\'t beg or ask for roles like beta or staff'
+  beg_role: 'pls dont beg for beta or staff. If applications are open, follow the official announcement without begging or asking for roles.'
 };
 
 function loadDB() {
@@ -68,6 +73,7 @@ function loadDB() {
     ...raw,
     autoReplies,
     afk: raw.afk || {},
+    memberTimers: raw.memberTimers || {},
     songCreationChannels: raw.songCreationChannels || {},
     users: raw.users || {}
   };
@@ -131,6 +137,23 @@ const NON_ADMIN_COMMANDS = new Set([
 ]);
 
 const commands = [
+  new SlashCommandBuilder()
+    .setName('member')
+    .setDescription('Create a member milestone timer')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addSubcommandGroup((group) =>
+      group.setName('timer').setDescription('Member milestone timer')
+        .addSubcommand((sub) =>
+          sub.setName('announcement').setDescription('Announce a message when the server reaches a member count')
+            .addIntegerOption((option) =>
+              option.setName('target').setDescription('Target member count').setRequired(true).setMinValue(1).setMaxValue(1000000))
+            .addStringOption((option) =>
+              option.setName('message').setDescription('Message to show when the target is reached').setRequired(true).setMaxLength(4000))
+            .addChannelOption((option) =>
+              option.setName('channel').setDescription('Channel for the announcement').setRequired(false)
+                .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
+        )
+    ),
   new SlashCommandBuilder()
     .setName('auto-reply-edit')
     .setDescription('Edit Gibbon auto-replies')
@@ -196,7 +219,12 @@ const commands = [
 ].map((c) => c.toJSON());
 
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent]
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent
+  ]
 });
 
 const AUDIO_CREATION_COOLDOWN_MS = 30_000;
@@ -218,6 +246,52 @@ client.once('ready', async () => {
   const rest = new REST({ version: '10' }).setToken(TOKEN);
   await rest.put(Routes.applicationCommands(CLIENT_ID), { body: commands });
   console.log(`Gibbon is ready: ${client.user.tag}`);
+  await restoreMemberTimers();
+});
+
+async function updateMemberTimer(guild, timer) {
+  const currentCount = guild.memberCount || 0;
+  const reached = memberTimerReached(timer.targetCount, currentCount);
+  try {
+    const channel = await guild.channels.fetch(timer.channelId);
+    if (!channel?.isTextBased() || typeof channel.messages?.fetch !== 'function') {
+      delete db.memberTimers[guild.id];
+      saveDB();
+      return;
+    }
+    const sentMessage = await channel.messages.fetch(timer.messageId);
+    const embed = reached
+      ? createEmbed('🎉 Member Milestone Reached', memberTimerEmbedText(timer.targetCount, currentCount, timer.message), EMBED_COLORS.success)
+      : createEmbed('🎯 Member Milestone', memberTimerEmbedText(timer.targetCount, currentCount, timer.message));
+    await sentMessage.edit({ embeds: [embed] });
+    if (reached) {
+      delete db.memberTimers[guild.id];
+      saveDB();
+    }
+  } catch (error) {
+    console.error('Could not update member milestone timer:', error);
+  }
+}
+
+async function restoreMemberTimers() {
+  for (const [guildId, timer] of Object.entries(db.memberTimers)) {
+    try {
+      const guild = await client.guilds.fetch(guildId);
+      await updateMemberTimer(guild, timer);
+    } catch (error) {
+      console.error(`Could not restore member timer for guild ${guildId}:`, error);
+    }
+  }
+}
+
+client.on('guildMemberAdd', (member) => {
+  const timer = db.memberTimers[member.guild.id];
+  if (timer) void updateMemberTimer(member.guild, timer);
+});
+
+client.on('guildMemberRemove', (member) => {
+  const timer = db.memberTimers[member.guild.id];
+  if (timer) void updateMemberTimer(member.guild, timer);
 });
 
 async function clearAfkOnReturn(message) {
@@ -383,6 +457,57 @@ client.on('interactionCreate', async (interaction) => {
     return replyEmbed(interaction, '✅ Auto-Reply Updated', 'The selected automatic reply has been saved.', {
       color: EMBED_COLORS.success
     });
+  }
+  if (commandName === 'member') {
+    const subcommandGroup = interaction.options.getSubcommandGroup(false);
+    const subcommand = interaction.options.getSubcommand(false);
+    if (subcommandGroup !== 'timer' || subcommand !== 'announcement') {
+      return replyEmbed(interaction, '❌ Unknown Member Timer', 'Use `/member timer announcement`.', {
+        color: EMBED_COLORS.warning,
+        ephemeral: true
+      });
+    }
+
+    const targetCount = interaction.options.getInteger('target', true);
+    const message = interaction.options.getString('message', true).trim();
+    const channel = interaction.options.getChannel('channel') || interaction.channel;
+    if (!channel?.isTextBased() || typeof channel.send !== 'function') {
+      return replyEmbed(interaction, '❌ Invalid Channel', 'Choose a text or announcement channel for the member timer.', {
+        color: EMBED_COLORS.warning,
+        ephemeral: true
+      });
+    }
+
+    const currentCount = interaction.guild.memberCount || 0;
+    const reached = memberTimerReached(targetCount, currentCount);
+    const embed = reached
+      ? createEmbed('🎉 Member Milestone Reached', memberTimerEmbedText(targetCount, currentCount, message), EMBED_COLORS.success)
+      : createEmbed('🎯 Member Milestone', memberTimerEmbedText(targetCount, currentCount, message));
+    let sentMessage;
+    try {
+      sentMessage = await channel.send({ embeds: [embed] });
+    } catch (error) {
+      console.error('Could not create member milestone timer:', error);
+      return replyEmbed(interaction, '❌ Could Not Create Timer', 'Check that the bot can send embeds in the selected channel, then try again.', {
+        color: EMBED_COLORS.error,
+        ephemeral: true
+      });
+    }
+
+    if (!reached) {
+      db.memberTimers[interaction.guildId] = {
+        channelId: channel.id,
+        messageId: sentMessage.id,
+        targetCount,
+        message
+      };
+      saveDB();
+    }
+    return replyEmbed(interaction, reached ? '🎉 Milestone Already Reached' : '✅ Member Timer Started',
+      reached
+        ? `The milestone announcement was sent in ${channel}.`
+        : `The countdown is active in ${channel}. It will update when members join or leave.`,
+      { color: reached ? EMBED_COLORS.success : EMBED_COLORS.primary, ephemeral: true });
   }
   if (commandName === 'afk') {
     const reason = interaction.options.getString('reason', true).trim();

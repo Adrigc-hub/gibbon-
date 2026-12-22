@@ -14,9 +14,11 @@ To retain the selected channel across Railway redeploys, mount a persistent volu
 
 ## Auto-replies and AFK
 
-The bot includes 50 additional editable English auto-replies for common Beta, Staff, application, and server questions. Administrators can use `/auto-reply-edit`, choose a reply key from the suggestions, and enter the replacement text.
+The bot includes 75 additional editable English auto-replies for common Beta, Staff, application, and server questions. Administrators can use `/auto-reply-edit`, choose a reply key from the suggestions, and enter the replacement text.
 
 Members can use `/afk reason:<reason>` to add `[AFK]` to their server nickname. The bot removes it when they next speak and shows up to 25 recent messages they missed with jump buttons. The bot needs permission to manage nicknames.
+
+Administrators can run `/member timer announcement target:<count> message:<text>`. The bot posts an editable progress embed and updates it whenever a member joins or leaves. It keeps only one timer per server and sends the milestone message when the target is reached.
 
 ## Run
 
