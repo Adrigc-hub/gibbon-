@@ -14,7 +14,9 @@ To retain the selected channel across Railway redeploys, mount a persistent volu
 
 ## Auto-replies and AFK
 
-The bot includes 75 additional editable English auto-replies for common Beta, Staff, application, and server questions. Administrators can use `/auto-reply-edit`, choose a reply key from the suggestions, and enter the replacement text.
+The bot has four focused English auto-replies for joining the Beta, joining Staff, where to apply, and when applications open. They only trigger on specific question phrases—not whenever someone mentions “beta”. Administrators can edit them with `/auto-reply-edit`.
+
+Administrators can use `/warn user:<member> reason:<reason>` to save a server-specific warning, notify the member by DM when possible, and send a record to the channel configured with `/warns-channel`.
 
 Members can use `/afk reason:<reason>` to add `[AFK]` to their server nickname. The bot removes it when they next speak and shows up to 25 recent messages they missed with jump buttons. The bot needs permission to manage nicknames.
 
