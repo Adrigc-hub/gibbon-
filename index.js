@@ -8,10 +8,27 @@ const {
   Routes,
   EmbedBuilder,
   AttachmentBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
   SlashCommandBuilder,
   PermissionFlagsBits
 } = require('discord.js');
 const { AudioCatalogError, createCatalogAudio } = require('./audio-catalog');
+const {
+  AUTO_REPLY_DEFINITIONS,
+  DEFAULT_AUTO_REPLIES,
+  matchAutoReply
+} = require('./auto-replies');
+const {
+  addPendingAfkMessage,
+  afkKey,
+  createAfkButtonId,
+  createAfkNickname,
+  formatAfkNotice,
+  formatAfkReturn,
+  parseAfkButtonId
+} = require('./afk-utils');
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
@@ -24,12 +41,8 @@ const DB_PATH = path.join(process.env.DATA_DIR || __dirname, 'gibbon-db.json');
 const DEFAULT_DB = {
   warnsChannelId: null,
   songCreationChannels: {},
-  autoReplies: {
-    beta_how: 'Beta applications open periodically. Keep an eye on this server’s announcements for application dates and instructions. When applications are open, follow the instructions in the announcement. Please don’t ask staff for a Beta role—thanks for understanding!',
-    staff_how: 'Staff applications open periodically. Keep an eye on this server’s announcements for application dates and instructions. When applications are open, follow the instructions in the announcement.',
-    release: 'There isn’t an official release date yet. Please check the announcements channel for the latest news.',
-    beg_role: 'Please don’t ask for Beta or Staff roles. Applications open from time to time—watch the announcements channel and follow the instructions when they do.'
-  },
+  autoReplies: DEFAULT_AUTO_REPLIES,
+  afk: {},
   users: {}
 };
 
@@ -54,6 +67,7 @@ function loadDB() {
     ...structuredClone(DEFAULT_DB),
     ...raw,
     autoReplies,
+    afk: raw.afk || {},
     songCreationChannels: raw.songCreationChannels || {},
     users: raw.users || {}
   };
@@ -111,38 +125,10 @@ function detectDirectedProfanity(message) {
   return directed ? matched : null;
 }
 
-function matchAutoReply(content) {
-  const t = content.toLowerCase().replace(/[^\w\s?]/g, ' ').replace(/\s+/g, ' ').trim();
-  if (
-    /\b(how|where|what)\b.*\b(beta|beta tester|tester)\b/.test(t) ||
-    /\b(beta|beta tester|tester)\b.*\b(how|join|get|become|apply|applications?)\b/.test(t) ||
-    /\b(can i|could i|i want to|i wanna)\b.*\b(join|get|become|apply for|be a)\b.*\b(beta|beta tester|tester)\b/.test(t)
-  ) {
-    return 'beta_how';
-  }
-  if (/\bhow\b.*\b(get|join|become)\b.*\b(mod|staff|helper|admin)\b/.test(t)) {
-    return 'staff_how';
-  }
-  if (/\b(can i|could i|pls|please|give me)\b.*\b(beta|mod|staff|tester|helper)\b/.test(t) || /\b(beta|mod|staff)\s*\?$/.test(t)) {
-    return 'beg_role';
-  }
-  if (/\b(when|release|date|launch|come out|drop)\b/.test(t) && (t.includes('release') || t.includes('when does') || t.includes('game'))) {
-    return 'release';
-  }
-  return null;
-}
-
 const NON_ADMIN_COMMANDS = new Set([
   'slots', 'transfer', 'loan', 'repay', 'balance',
-  'message', 'ping', 'coinflip', '8ball', 'userinfo', 'serverinfo', 'create'
+  'message', 'ping', 'coinflip', '8ball', 'userinfo', 'serverinfo', 'create', 'afk'
 ]);
-
-const AUTO_REPLY_TITLES = {
-  beta_how: '🎮 How to Join the Beta',
-  staff_how: '🛡️ How to Join the Staff',
-  release: '📅 Release Date Update',
-  beg_role: '💬 About Role Requests'
-};
 
 const commands = [
   new SlashCommandBuilder()
@@ -150,13 +136,12 @@ const commands = [
     .setDescription('Edit Gibbon auto-replies')
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addStringOption((o) => o.setName('key').setDescription('Reply key').setRequired(true)
-      .addChoices(
-        { name: 'beta_how', value: 'beta_how' },
-        { name: 'staff_how', value: 'staff_how' },
-        { name: 'release', value: 'release' },
-        { name: 'beg_role', value: 'beg_role' }
-      ))
+      .setAutocomplete(true))
     .addStringOption((o) => o.setName('text').setDescription('New reply text').setRequired(true).setMaxLength(4000)),
+  new SlashCommandBuilder()
+    .setName('afk')
+    .setDescription('Mark yourself as away')
+    .addStringOption((o) => o.setName('reason').setDescription('Why you are away').setRequired(true).setMaxLength(500)),
   new SlashCommandBuilder()
     .setName('warns-channel')
     .setDescription('Set the moderation reports channel')
@@ -235,6 +220,79 @@ client.once('ready', async () => {
   console.log(`Gibbon is ready: ${client.user.tag}`);
 });
 
+async function clearAfkOnReturn(message) {
+  const key = afkKey(message.guild.id, message.author.id);
+  const afk = db.afk[key];
+  if (!afk) return;
+
+  delete db.afk[key];
+  saveDB();
+  try {
+    const member = message.member || await message.guild.members.fetch(message.author.id);
+    if (member.nickname?.startsWith('[AFK]')) {
+      await member.setNickname(afk.originalNickname ?? null, 'AFK status cleared after member returned');
+    }
+  } catch (error) {
+    console.error('Could not restore a member nickname after AFK:', error);
+  }
+
+  const pendingMessages = afk.pendingMessages || [];
+  const userIds = [...new Set([message.author.id, ...pendingMessages.map(({ authorId }) => authorId)])];
+  const buttons = pendingMessages.map(({ channelId, messageId }) =>
+    new ButtonBuilder()
+      .setCustomId(createAfkButtonId(message.author.id, channelId, messageId))
+      .setLabel('Go to the message?')
+      .setEmoji('🚀')
+      .setStyle(ButtonStyle.Primary)
+  );
+  const rows = [];
+  for (let index = 0; index < buttons.length; index += 5) {
+    rows.push(new ActionRowBuilder().addComponents(buttons.slice(index, index + 5)));
+  }
+
+  try {
+    await message.channel.send({
+      content: formatAfkReturn(message.author.id, pendingMessages, afk.missedMessages),
+      components: rows,
+      allowedMentions: { parse: [], users: userIds }
+    });
+  } catch (error) {
+    console.error('Could not send an AFK return message:', error);
+  }
+}
+
+async function notifyAfkMention(message) {
+  const targetIds = new Set(message.mentions.users.keys());
+  if (message.reference?.messageId) {
+    try {
+      const referenced = await message.fetchReference();
+      if (db.afk[afkKey(message.guild.id, referenced.author.id)]) targetIds.add(referenced.author.id);
+    } catch (error) {
+      console.warn('Could not inspect the message replied to for AFK status:', error.message);
+    }
+  }
+
+  for (const userId of targetIds) {
+    const afk = db.afk[afkKey(message.guild.id, userId)];
+    if (!afk) continue;
+
+    addPendingAfkMessage(afk, {
+      authorId: message.author.id,
+      channelId: message.channel.id,
+      messageId: message.id
+    });
+    saveDB();
+    try {
+      await message.reply({
+        content: formatAfkNotice(userId, afk.reason),
+        allowedMentions: { parse: [], users: [userId] }
+      });
+    } catch (error) {
+      console.error('Could not send an AFK notice:', error);
+    }
+  }
+}
+
 client.on('messageCreate', async (message) => {
   if (message.author.bot || !message.guild) return;
 
@@ -260,14 +318,36 @@ client.on('messageCreate', async (message) => {
     return;
   }
 
+  await clearAfkOnReturn(message);
+  await notifyAfkMention(message);
+
   const replyKey = matchAutoReply(message.content);
   if (replyKey) {
-    const embed = createEmbed(AUTO_REPLY_TITLES[replyKey], db.autoReplies[replyKey]);
+    const definition = AUTO_REPLY_DEFINITIONS.find(({ key }) => key === replyKey);
+    const embed = createEmbed(definition.title, db.autoReplies[replyKey]);
     await message.reply({ embeds: [embed], allowedMentions: { repliedUser: false } }).catch(() => {});
   }
 });
 
 client.on('interactionCreate', async (interaction) => {
+  if (interaction.isButton()) {
+    const target = parseAfkButtonId(interaction.customId);
+    if (!target) return;
+    if (interaction.user.id !== target.userId) {
+      return interaction.reply({ content: 'Only the returning member can open this message link.', ephemeral: true });
+    }
+    const messageUrl = `https://discord.com/channels/${interaction.guildId}/${target.channelId}/${target.messageId}`;
+    return interaction.reply({ content: `🚀 [Jump to the message](${messageUrl})`, ephemeral: true });
+  }
+  if (interaction.isAutocomplete()) {
+    if (interaction.commandName !== 'auto-reply-edit') return;
+    const query = interaction.options.getFocused().toLowerCase();
+    const choices = AUTO_REPLY_DEFINITIONS
+      .filter(({ key, title }) => key.includes(query) || title.toLowerCase().includes(query))
+      .slice(0, 25)
+      .map(({ key, title }) => ({ name: `${key} — ${title}`.slice(0, 100), value: key }));
+    return interaction.respond(choices);
+  }
   if (!interaction.isChatInputCommand()) return;
   const { commandName } = interaction;
   if (!interaction.inGuild()) {
@@ -291,10 +371,54 @@ client.on('interactionCreate', async (interaction) => {
   }
 
   if (commandName === 'auto-reply-edit') {
-    db.autoReplies[interaction.options.getString('key', true)] = interaction.options.getString('text', true);
+    const key = interaction.options.getString('key', true);
+    if (!Object.hasOwn(DEFAULT_AUTO_REPLIES, key)) {
+      return replyEmbed(interaction, '❌ Unknown Auto-Reply', 'Choose an auto-reply from the suggestions and try again.', {
+        color: EMBED_COLORS.warning,
+        ephemeral: true
+      });
+    }
+    db.autoReplies[key] = interaction.options.getString('text', true);
     saveDB();
     return replyEmbed(interaction, '✅ Auto-Reply Updated', 'The selected automatic reply has been saved.', {
       color: EMBED_COLORS.success
+    });
+  }
+  if (commandName === 'afk') {
+    const reason = interaction.options.getString('reason', true).trim();
+    if (!reason) {
+      return replyEmbed(interaction, '❌ Add a Reason', 'Please enter a short reason for your AFK status.', {
+        color: EMBED_COLORS.warning,
+        ephemeral: true
+      });
+    }
+    const key = afkKey(interaction.guildId, interaction.user.id);
+    const existing = db.afk[key];
+    let member;
+    try {
+      member = await interaction.guild.members.fetch(interaction.user.id);
+      if (!existing) {
+        await member.setNickname(createAfkNickname(member.displayName), 'Member set AFK status');
+      }
+    } catch (error) {
+      console.error('Could not set a member AFK nickname:', error);
+      return replyEmbed(interaction, '❌ Could Not Set AFK', 'I could not update your server nickname. Please check that I have permission to manage nicknames and that my role is high enough.', {
+        color: EMBED_COLORS.error,
+        ephemeral: true
+      });
+    }
+    db.afk[key] = {
+      reason,
+      originalNickname: existing
+        ? existing.originalNickname
+        : member.nickname?.replace(/^\[afk\]\s*/i, '') || null,
+      pendingMessages: existing?.pendingMessages || [],
+      missedMessages: existing?.missedMessages || 0
+    };
+    saveDB();
+    return replyEmbed(interaction, '💤 AFK Enabled', `Your nickname now starts with **[AFK]**. Reason: ${reason}`, {
+      color: EMBED_COLORS.success,
+      ephemeral: true
     });
   }
   if (commandName === 'warns-channel') {
