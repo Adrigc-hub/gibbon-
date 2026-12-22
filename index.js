@@ -11,7 +11,7 @@ const {
   SlashCommandBuilder,
   PermissionFlagsBits
 } = require('discord.js');
-const { generateSong, generateSound } = require('./audio-generator');
+const { AudioCatalogError, createCatalogAudio } = require('./audio-catalog');
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
@@ -164,17 +164,17 @@ const commands = [
     .addChannelOption((o) => o.setName('channel').setDescription('Channel').setRequired(true)),
   new SlashCommandBuilder()
     .setName('selectsongcreationchannel')
-    .setDescription('Choose where generated songs and sounds are posted')
+    .setDescription('Choose where audio remixes are posted')
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-    .addChannelOption((o) => o.setName('channel').setDescription('Audio creation channel').setRequired(true)
+    .addChannelOption((o) => o.setName('channel').setDescription('Audio remix channel').setRequired(true)
       .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
   new SlashCommandBuilder()
     .setName('create')
-    .setDescription('Create an original instrumental song or sound effect')
-    .addSubcommand((s) => s.setName('songs').setDescription('Compose an original instrumental song')
+    .setDescription('Find and remix CC0 or public-domain audio clips')
+    .addSubcommand((s) => s.setName('songs').setDescription('Find and remix open-licensed music clips')
       .addStringOption((o) => o.setName('prompt').setDescription('Describe the mood, style, and instruments').setRequired(true).setMaxLength(500))
       .addIntegerOption((o) => o.setName('seconds').setDescription('Length in seconds (10-30)').setMinValue(10).setMaxValue(30)))
-    .addSubcommand((s) => s.setName('sounds').setDescription('Create an original sound effect')
+    .addSubcommand((s) => s.setName('sounds').setDescription('Find and remix open-licensed sound clips')
       .addStringOption((o) => o.setName('prompt').setDescription('Describe the sound effect').setRequired(true).setMaxLength(500))
       .addIntegerOption((o) => o.setName('seconds').setDescription('Length in seconds (1-8)').setMinValue(1).setMaxValue(8))),
   new SlashCommandBuilder().setName('slots').setDescription('Play the slot machine')
@@ -356,7 +356,7 @@ client.on('interactionCreate', async (interaction) => {
     }
     if (!channel?.isTextBased() || typeof channel.send !== 'function') {
       return interaction.editReply({
-        embeds: [createEmbed('❌ Audio Channel Unavailable', 'Ask an administrator to choose a new audio channel with `/selectsongcreationchannel`.', EMBED_COLORS.error)]
+        embeds: [createEmbed('❌ Audio Channel Unavailable', 'Ask an administrator to choose a new audio remix channel with `/selectsongcreationchannel`.', EMBED_COLORS.error)]
       });
     }
 
@@ -365,16 +365,32 @@ client.on('interactionCreate', async (interaction) => {
     const seconds = interaction.options.getInteger('seconds') || (kind === 'songs' ? 15 : 4);
     const seed = (Date.now() ^ Math.floor(Math.random() * 0x1_0000_0000)) >>> 0;
     const isSong = kind === 'songs';
-    const audio = isSong
-      ? generateSong(prompt, seconds, seed)
-      : generateSound(prompt, seconds, seed);
-    const attachment = new AttachmentBuilder(audio, {
-      name: `gibbon-original-${isSong ? 'song' : 'sound'}.wav`,
-      description: `Original ${isSong ? 'instrumental song' : 'sound effect'}: ${prompt}`
+    let remix;
+    try {
+      remix = await createCatalogAudio(prompt, isSong ? 'music' : 'sound_effect', seconds, seed);
+    } catch (error) {
+      console.error('Audio catalog search or remix failed:', error);
+      const message = error instanceof AudioCatalogError
+        ? error.userMessage
+        : 'The audio catalog could not be reached. Please try again later.';
+      return interaction.editReply({
+        embeds: [createEmbed('❌ Audio Remix Failed', message, EMBED_COLORS.error)]
+      });
+    }
+
+    const attachment = new AttachmentBuilder(remix.audio, {
+      name: `gibbon-${isSong ? 'song' : 'sound'}-remix.wav`,
+      description: `CC0/public-domain ${isSong ? 'music' : 'sound'} remix: ${prompt}`
     });
-    const title = isSong ? '🎼 Original Instrumental' : '🔊 Original Sound Effect';
+    const title = isSong ? '🎼 Open-Licensed Music Remix' : '🔊 Open-Licensed Sound Remix';
     const audioEmbed = createEmbed(title, `**Prompt:** ${prompt}`)
-      .addFields({ name: 'Length', value: `${seconds} seconds`, inline: true });
+      .addFields(
+        { name: 'Length', value: `${seconds} seconds`, inline: true },
+        {
+          name: 'Source and license',
+          value: `${remix.source.title.slice(0, 140)} — ${remix.source.creator || 'Unknown creator'}\nLicense: ${String(remix.source.license).toUpperCase()}${remix.source.license_url ? ` (${remix.source.license_url})` : ''}\nSource: ${remix.source.foreign_landing_url}`.slice(0, 1024)
+        }
+      );
 
     try {
       await channel.send({
@@ -390,7 +406,7 @@ client.on('interactionCreate', async (interaction) => {
     }
 
     return interaction.editReply({
-      embeds: [createEmbed('✅ Audio Created', `Your original ${isSong ? 'instrumental' : 'sound effect'} is ready in ${channel}.`, EMBED_COLORS.success)]
+      embeds: [createEmbed('✅ Audio Remix Ready', `Your remix is ready in ${channel}.`, EMBED_COLORS.success)]
     });
   }
   if (commandName === 'balance') {
