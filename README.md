@@ -20,7 +20,7 @@ Administrators can use `/warn user:<member> reason:<reason>` to save a server-sp
 
 Members can use `/afk reason:<reason>` to add `[AFK]` to their server nickname. The bot removes it when they next speak and shows up to 25 recent messages they missed with jump buttons. The bot needs permission to manage nicknames.
 
-Administrators can run `/member timer announcement target:<count> message:<text>`. While waiting, the only public post is `members until announcement: <current member count>`, edited whenever someone joins or leaves. The custom message stays hidden until the target is reached, when the bot edits the counter post into the announcement; mentions in that message only ping then. It keeps only one timer per server; choose a target higher than the current member count.
+Administrators can run `/member timer announcement target:<count> message:<text>`. While waiting, the only public post is `members until announcement: <remaining members>`, calculated as the target minus the current member count and edited whenever someone joins or leaves. The custom message stays hidden until the target is reached, when the bot edits the counter post into the announcement; mentions in that message only ping then. It keeps only one timer per server; choose a target higher than the current member count.
 
 ## Run
 

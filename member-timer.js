@@ -1,5 +1,6 @@
-function memberTimerProgress(currentCount) {
-  return `members until announcement: ${currentCount}`;
+function memberTimerProgress(targetCount, currentCount) {
+  const remaining = Math.max(0, targetCount - currentCount);
+  return `members until announcement: ${remaining}`;
 }
 
 function memberTimerReached(targetCount, currentCount) {
