@@ -260,7 +260,9 @@ async function updateMemberTimer(guild, timer) {
     }
     const sentMessage = await channel.messages.fetch(timer.messageId);
     await sentMessage.edit({
-      content: reached ? memberTimerAnnouncement(timer.message) : memberTimerProgress(currentCount),
+      content: reached
+        ? memberTimerAnnouncement(timer.message)
+        : memberTimerProgress(timer.targetCount, currentCount),
       embeds: [],
       allowedMentions: reached
         ? { parse: ['everyone', 'users', 'roles'] }
@@ -496,7 +498,7 @@ client.on('interactionCreate', async (interaction) => {
     let sentMessage;
     try {
       sentMessage = await channel.send({
-        content: memberTimerProgress(currentCount),
+        content: memberTimerProgress(targetCount, currentCount),
         allowedMentions: { parse: [] }
       });
     } catch (error) {
