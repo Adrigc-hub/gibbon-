@@ -13,7 +13,7 @@ const {
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
 if (!TOKEN || !CLIENT_ID) {
-  console.error('Faltan DISCORD_TOKEN o CLIENT_ID');
+  console.error('Missing DISCORD_TOKEN or CLIENT_ID');
   process.exit(1);
 }
 
@@ -21,12 +21,19 @@ const DB_PATH = path.join(process.env.DATA_DIR || __dirname, 'gibbon-db.json');
 const DEFAULT_DB = {
   warnsChannelId: null,
   autoReplies: {
-    beta_how: '🎮 want to join beta team? 🎮\nCheck if apps are open and if they are apply with "/apply" now',
-    staff_how: '🛡️ want to join the staff team?\nCheck if apps are open and if they are apply with "/apply" now',
-    release: "the game doesn't have a specific date for the release, check announcements for more information",
-    beg_role: 'pls dont beg for beta or staff, apply with "/apply" if apps are open but don\'t beg or ask for roles like beta or staff'
+    beta_how: 'Beta applications open periodically. Keep an eye on this server’s announcements for application dates and instructions. When applications are open, follow the instructions in the announcement. Please don’t ask staff for a Beta role—thanks for understanding!',
+    staff_how: 'Staff applications open periodically. Keep an eye on this server’s announcements for application dates and instructions. When applications are open, follow the instructions in the announcement.',
+    release: 'There isn’t an official release date yet. Please check the announcements channel for the latest news.',
+    beg_role: 'Please don’t ask for Beta or Staff roles. Applications open from time to time—watch the announcements channel and follow the instructions when they do.'
   },
   users: {}
+};
+
+const LEGACY_AUTO_REPLIES = {
+  beta_how: '🎮 want to join beta team? 🎮\nCheck if apps are open and if they are apply with "/apply" now',
+  staff_how: '🛡️ want to join the staff team?\nCheck if apps are open and if they are apply with "/apply" now',
+  release: "the game doesn't have a specific date for the release, check announcements for more information",
+  beg_role: 'pls dont beg for beta or staff, apply with "/apply" if apps are open but don\'t beg or ask for roles like beta or staff'
 };
 
 function loadDB() {
@@ -35,10 +42,14 @@ function loadDB() {
     return structuredClone(DEFAULT_DB);
   }
   const raw = JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
+  const autoReplies = { ...DEFAULT_DB.autoReplies, ...(raw.autoReplies || {}) };
+  for (const [key, oldReply] of Object.entries(LEGACY_AUTO_REPLIES)) {
+    if (raw.autoReplies?.[key] === oldReply) autoReplies[key] = DEFAULT_DB.autoReplies[key];
+  }
   return {
     ...structuredClone(DEFAULT_DB),
     ...raw,
-    autoReplies: { ...DEFAULT_DB.autoReplies, ...(raw.autoReplies || {}) },
+    autoReplies,
     users: raw.users || {}
   };
 }
@@ -72,71 +83,79 @@ function detectDirectedProfanity(message) {
 
 function matchAutoReply(content) {
   const t = content.toLowerCase().replace(/[^\w\s?]/g, ' ').replace(/\s+/g, ' ').trim();
-  if (/\b(can i|could i|pls|please|give me)\b.*\b(beta|mod|staff|tester|helper)\b/.test(t) || /\b(beta|mod|staff)\s*\?$/.test(t)) {
-    return db.autoReplies.beg_role;
+  if (
+    /\b(how|where|what)\b.*\b(beta|beta tester|tester)\b/.test(t) ||
+    /\b(beta|beta tester|tester)\b.*\b(how|join|get|become|apply|applications?)\b/.test(t) ||
+    /\b(can i|could i|i want to|i wanna)\b.*\b(join|get|become|apply for|be a)\b.*\b(beta|beta tester|tester)\b/.test(t)
+  ) {
+    return 'beta_how';
   }
-  if (/\bhow\b.*\b(get|join|become)\b.*\b(beta|tester)\b/.test(t) || /\b(go|get)\s+beta\b/.test(t)) {
-    return db.autoReplies.beta_how;
+  if (/\b(can i|could i|pls|please|give me)\b.*\b(beta|mod|staff|tester|helper)\b/.test(t) || /\b(beta|mod|staff)\s*\?$/.test(t)) {
+    return 'beg_role';
   }
   if (/\bhow\b.*\b(get|join|become)\b.*\b(mod|staff|helper|admin)\b/.test(t)) {
-    return db.autoReplies.staff_how;
+    return 'staff_how';
   }
   if (/\b(when|release|date|launch|come out|drop)\b/.test(t) && (t.includes('release') || t.includes('when does') || t.includes('game'))) {
-    return db.autoReplies.release;
+    return 'release';
   }
   return null;
 }
 
+const NON_ADMIN_COMMANDS = new Set([
+  'slots', 'transfer', 'loan', 'repay', 'balance',
+  'message', 'ping', 'coinflip', '8ball', 'userinfo', 'serverinfo'
+]);
+
 const commands = [
-  new SlashCommandBuilder().setName('apply').setDescription('Info para postular a Beta o Staff'),
   new SlashCommandBuilder()
     .setName('auto-reply-edit')
-    .setDescription('Edita auto-replies de Gibbon')
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-    .addStringOption((o) => o.setName('clave').setDescription('Clave').setRequired(true)
+    .setDescription('Edit Gibbon auto-replies')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addStringOption((o) => o.setName('key').setDescription('Reply key').setRequired(true)
       .addChoices(
         { name: 'beta_how', value: 'beta_how' },
         { name: 'staff_how', value: 'staff_how' },
         { name: 'release', value: 'release' },
         { name: 'beg_role', value: 'beg_role' }
       ))
-    .addStringOption((o) => o.setName('texto').setDescription('Nuevo texto').setRequired(true)),
+    .addStringOption((o) => o.setName('text').setDescription('New reply text').setRequired(true)),
   new SlashCommandBuilder()
     .setName('warns-channel')
-    .setDescription('Canal de reportes de Gibbon')
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-    .addChannelOption((o) => o.setName('canal').setDescription('Canal').setRequired(true)),
-  new SlashCommandBuilder().setName('slots').setDescription('Tragamonedas')
-    .addIntegerOption((o) => o.setName('apuesta').setDescription('Apuesta').setRequired(true).setMinValue(10)),
-  new SlashCommandBuilder().setName('transfer').setDescription('Transferir monedas')
-    .addUserOption((o) => o.setName('usuario').setDescription('Usuario').setRequired(true))
-    .addIntegerOption((o) => o.setName('cantidad').setDescription('Cantidad').setRequired(true).setMinValue(1)),
-  new SlashCommandBuilder().setName('loan').setDescription('Préstamo (1 hora o banca rota)')
-    .addIntegerOption((o) => o.setName('cantidad').setDescription('Monto').setRequired(true).setMinValue(50).setMaxValue(5000)),
-  new SlashCommandBuilder().setName('repay').setDescription('Pagar préstamo'),
-  new SlashCommandBuilder().setName('balance').setDescription('Ver saldo')
-    .addUserOption((o) => o.setName('usuario').setDescription('Usuario')),
-  new SlashCommandBuilder().setName('kick').setDescription('Expulsar').setDefaultMemberPermissions(PermissionFlagsBits.KickMembers)
-    .addUserOption((o) => o.setName('usuario').setDescription('Usuario').setRequired(true))
-    .addStringOption((o) => o.setName('razon').setDescription('Razón')),
-  new SlashCommandBuilder().setName('ban').setDescription('Banear').setDefaultMemberPermissions(PermissionFlagsBits.BanMembers)
-    .addUserOption((o) => o.setName('usuario').setDescription('Usuario').setRequired(true))
-    .addStringOption((o) => o.setName('razon').setDescription('Razón')),
-  new SlashCommandBuilder().setName('timeout').setDescription('Aislar (min)').setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
-    .addUserOption((o) => o.setName('usuario').setDescription('Usuario').setRequired(true))
-    .addIntegerOption((o) => o.setName('minutos').setDescription('Minutos').setRequired(true).setMinValue(1))
-    .addStringOption((o) => o.setName('razon').setDescription('Razón')),
-  new SlashCommandBuilder().setName('clear').setDescription('Borrar mensajes').setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
-    .addIntegerOption((o) => o.setName('cantidad').setDescription('1-100').setRequired(true).setMinValue(1).setMaxValue(100)),
-  new SlashCommandBuilder().setName('message').setDescription('Enviar mensaje como Gibbon').setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
-    .addStringOption((o) => o.setName('texto').setDescription('Texto').setRequired(true)),
-  new SlashCommandBuilder().setName('ping').setDescription('Latencia'),
-  new SlashCommandBuilder().setName('coinflip').setDescription('Cara o cruz'),
-  new SlashCommandBuilder().setName('8ball').setDescription('Bola mágica')
-    .addStringOption((o) => o.setName('pregunta').setDescription('Pregunta').setRequired(true)),
-  new SlashCommandBuilder().setName('userinfo').setDescription('Info usuario')
-    .addUserOption((o) => o.setName('usuario').setDescription('Usuario')),
-  new SlashCommandBuilder().setName('serverinfo').setDescription('Info servidor')
+    .setDescription('Set the moderation reports channel')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addChannelOption((o) => o.setName('channel').setDescription('Channel').setRequired(true)),
+  new SlashCommandBuilder().setName('slots').setDescription('Play the slot machine')
+    .addIntegerOption((o) => o.setName('bet').setDescription('Bet').setRequired(true).setMinValue(10)),
+  new SlashCommandBuilder().setName('transfer').setDescription('Transfer coins')
+    .addUserOption((o) => o.setName('user').setDescription('User').setRequired(true))
+    .addIntegerOption((o) => o.setName('amount').setDescription('Amount').setRequired(true).setMinValue(1)),
+  new SlashCommandBuilder().setName('loan').setDescription('Take out a loan (due in 1 hour)')
+    .addIntegerOption((o) => o.setName('amount').setDescription('Amount').setRequired(true).setMinValue(50).setMaxValue(5000)),
+  new SlashCommandBuilder().setName('repay').setDescription('Repay your loan'),
+  new SlashCommandBuilder().setName('balance').setDescription('View a balance')
+    .addUserOption((o) => o.setName('user').setDescription('User')),
+  new SlashCommandBuilder().setName('kick').setDescription('Kick a member').setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addUserOption((o) => o.setName('user').setDescription('User').setRequired(true))
+    .addStringOption((o) => o.setName('reason').setDescription('Reason')),
+  new SlashCommandBuilder().setName('ban').setDescription('Ban a user').setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addUserOption((o) => o.setName('user').setDescription('User').setRequired(true))
+    .addStringOption((o) => o.setName('reason').setDescription('Reason')),
+  new SlashCommandBuilder().setName('timeout').setDescription('Timeout a member (minutes)').setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addUserOption((o) => o.setName('user').setDescription('User').setRequired(true))
+    .addIntegerOption((o) => o.setName('minutes').setDescription('Minutes').setRequired(true).setMinValue(1))
+    .addStringOption((o) => o.setName('reason').setDescription('Reason')),
+  new SlashCommandBuilder().setName('clear').setDescription('Delete messages').setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addIntegerOption((o) => o.setName('amount').setDescription('1-100').setRequired(true).setMinValue(1).setMaxValue(100)),
+  new SlashCommandBuilder().setName('message').setDescription('Send a message as Gibbon')
+    .addStringOption((o) => o.setName('text').setDescription('Message').setRequired(true)),
+  new SlashCommandBuilder().setName('ping').setDescription('Show bot latency'),
+  new SlashCommandBuilder().setName('coinflip').setDescription('Flip a coin'),
+  new SlashCommandBuilder().setName('8ball').setDescription('Ask the magic 8-ball')
+    .addStringOption((o) => o.setName('question').setDescription('Question').setRequired(true)),
+  new SlashCommandBuilder().setName('userinfo').setDescription('View user info')
+    .addUserOption((o) => o.setName('user').setDescription('User')),
+  new SlashCommandBuilder().setName('serverinfo').setDescription('View server info')
 ].map((c) => c.toJSON());
 
 const client = new Client({
@@ -158,7 +177,7 @@ setInterval(() => {
 client.once('ready', async () => {
   const rest = new REST({ version: '10' }).setToken(TOKEN);
   await rest.put(Routes.applicationCommands(CLIENT_ID), { body: commands });
-  console.log(`Gibbon listo: ${client.user.tag}`);
+  console.log(`Gibbon is ready: ${client.user.tag}`);
 });
 
 client.on('messageCreate', async (message) => {
@@ -174,13 +193,13 @@ client.on('messageCreate', async (message) => {
       const ch = message.guild.channels.cache.get(db.warnsChannelId);
       if (ch) {
         const embed = new EmbedBuilder()
-          .setTitle('🚨 Gibbon Filtro')
+          .setTitle('🚨 Gibbon Moderation')
           .setColor(0xed4245)
           .addFields(
-            { name: 'Usuario', value: `${message.author}`, inline: true },
+            { name: 'User', value: `${message.author}`, inline: true },
             { name: 'Warns', value: `${p.warns}`, inline: true },
-            { name: 'Palabras', value: bad.join(', ') },
-            { name: 'Mensaje', value: message.content.slice(0, 1000) || '[vacío]' }
+            { name: 'Words', value: bad.join(', ') },
+            { name: 'Message', value: message.content.slice(0, 1000) || '[empty]' }
           );
         await ch.send({ embeds: [embed] }).catch(() => {});
       }
@@ -188,113 +207,129 @@ client.on('messageCreate', async (message) => {
     return;
   }
 
-  const reply = matchAutoReply(message.content);
-  if (reply) await message.reply({ content: reply, allowedMentions: { repliedUser: false } }).catch(() => {});
+  const replyKey = matchAutoReply(message.content);
+  if (replyKey === 'beta_how') {
+    const embed = new EmbedBuilder()
+      .setColor(0x5865f2)
+      .setTitle('🎮 How to Join the Beta')
+      .setDescription(db.autoReplies.beta_how)
+      .setFooter({ text: 'Gibbon • Beta Program' });
+    await message.reply({ embeds: [embed], allowedMentions: { repliedUser: false } }).catch(() => {});
+  } else if (replyKey) {
+    await message.reply({ content: db.autoReplies[replyKey], allowedMentions: { repliedUser: false } }).catch(() => {});
+  }
 });
 
 client.on('interactionCreate', async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
   const { commandName } = interaction;
+  if (!interaction.inGuild()) {
+    return interaction.reply({ content: 'This command can only be used in a server.', ephemeral: true });
+  }
+  const isAdmin = interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ?? false;
+  if (!isAdmin && !NON_ADMIN_COMMANDS.has(commandName)) {
+    return interaction.reply({ content: 'Only server administrators can use this command.', ephemeral: true });
+  }
+
   const u = getUser(interaction.user.id);
   if (u.loan && !u.bankrupt && Date.now() >= u.loan.dueAt) {
     u.bankrupt = true;
     saveDB();
   }
 
-  if (commandName === 'apply') return interaction.reply('Revisa si las apps están abiertas y postula con `/apply`.');
   if (commandName === 'auto-reply-edit') {
-    db.autoReplies[interaction.options.getString('clave', true)] = interaction.options.getString('texto', true);
+    db.autoReplies[interaction.options.getString('key', true)] = interaction.options.getString('text', true);
     saveDB();
-    return interaction.reply('✅ Auto-reply actualizado.');
+    return interaction.reply('✅ Auto-reply updated.');
   }
   if (commandName === 'warns-channel') {
-    db.warnsChannelId = interaction.options.getChannel('canal', true).id;
+    db.warnsChannelId = interaction.options.getChannel('channel', true).id;
     saveDB();
-    return interaction.reply('✅ Canal de warns guardado.');
+    return interaction.reply('✅ Moderation reports channel saved.');
   }
   if (commandName === 'balance') {
-    const t = interaction.options.getUser('usuario') || interaction.user;
+    const t = interaction.options.getUser('user') || interaction.user;
     const p = getUser(t.id);
-    return interaction.reply(`💰 **${t.username}**: ${p.balance} | Banca rota: **${p.bankrupt ? 'Sí' : 'No'}** | Préstamo: **${p.loan ? p.loan.amount : 0}**`);
+    return interaction.reply(`💰 **${t.username}**: ${p.balance} | Bankrupt: **${p.bankrupt ? 'Yes' : 'No'}** | Loan: **${p.loan ? p.loan.amount : 0}**`);
   }
   if (commandName === 'slots') {
-    if (u.bankrupt) return interaction.reply('💀 Estás en banca rota. Necesitas `/transfer`.');
-    const bet = interaction.options.getInteger('apuesta', true);
-    if (u.balance < bet) return interaction.reply('❌ Sin saldo suficiente.');
+    if (u.bankrupt) return interaction.reply('💀 You are bankrupt. You need a `/transfer`.');
+    const bet = interaction.options.getInteger('bet', true);
+    if (u.balance < bet) return interaction.reply('❌ You do not have enough coins.');
     const sym = ['🍒', '🍋', '🔔', '💎', '7️⃣'];
     const r = [0, 1, 2].map(() => sym[Math.floor(Math.random() * sym.length)]);
     const pay = r[0] === r[1] && r[1] === r[2] ? bet * 4 : (r[0] === r[1] || r[1] === r[2] || r[0] === r[2] ? Math.floor(bet * 1.5) : 0);
     u.balance = u.balance - bet + pay;
     saveDB();
-    return interaction.reply(`🎰 [ ${r.join(' | ')} ] Saldo: **${u.balance}**`);
+    return interaction.reply(`🎰 [ ${r.join(' | ')} ] Balance: **${u.balance}**`);
   }
   if (commandName === 'transfer') {
-    if (u.bankrupt) return interaction.reply('💀 Estás en banca rota.');
-    const t = interaction.options.getUser('usuario', true);
-    const amt = interaction.options.getInteger('cantidad', true);
-    if (t.id === interaction.user.id || u.balance < amt) return interaction.reply('❌ Transferencia inválida.');
+    if (u.bankrupt) return interaction.reply('💀 You are bankrupt.');
+    const t = interaction.options.getUser('user', true);
+    const amt = interaction.options.getInteger('amount', true);
+    if (t.id === interaction.user.id || u.balance < amt) return interaction.reply('❌ Invalid transfer.');
     const p = getUser(t.id);
     u.balance -= amt;
     p.balance += amt;
     p.bankrupt = false;
     saveDB();
-    return interaction.reply(`💸 Enviaste **${amt}** a ${t}.`);
+    return interaction.reply(`💸 Sent **${amt}** to ${t}.`);
   }
   if (commandName === 'loan') {
-    if (u.bankrupt) return interaction.reply('💀 Estás en banca rota.');
-    if (u.loan) return interaction.reply('❌ Ya tienes préstamo activo.');
-    const amt = interaction.options.getInteger('cantidad', true);
+    if (u.bankrupt) return interaction.reply('💀 You are bankrupt.');
+    if (u.loan) return interaction.reply('❌ You already have an active loan.');
+    const amt = interaction.options.getInteger('amount', true);
     u.balance += amt;
     u.loan = { amount: amt, dueAt: Date.now() + 3600_000 };
     saveDB();
-    return interaction.reply(`🏦 Préstamo de **${amt}** por 1 hora. Paga con \`/repay\`.`);
+    return interaction.reply(`🏦 You borrowed **${amt}** for 1 hour. Repay it with \`/repay\`.`);
   }
   if (commandName === 'repay') {
-    if (!u.loan) return interaction.reply('Sin préstamos.');
-    if (u.balance < u.loan.amount) return interaction.reply('❌ No te alcanza.');
+    if (!u.loan) return interaction.reply('You do not have a loan.');
+    if (u.balance < u.loan.amount) return interaction.reply('❌ You do not have enough coins.');
     u.balance -= u.loan.amount;
     u.loan = null;
     u.bankrupt = false;
     saveDB();
-    return interaction.reply('✅ Préstamo pagado.');
+    return interaction.reply('✅ Loan repaid.');
   }
   if (commandName === 'kick') {
-    const m = interaction.options.getMember('usuario');
-    if (!m) return interaction.reply({ content: 'No encontrado.', ephemeral: true });
-    await m.kick(interaction.options.getString('razon') || 'Sin razón');
-    return interaction.reply(`👢 Expulsado ${m.user.tag}`);
+    const m = interaction.options.getMember('user');
+    if (!m) return interaction.reply({ content: 'Member not found.', ephemeral: true });
+    await m.kick(interaction.options.getString('reason') || 'No reason provided');
+    return interaction.reply(`👢 Kicked ${m.user.tag}`);
   }
   if (commandName === 'ban') {
-    const user = interaction.options.getUser('usuario', true);
-    await interaction.guild.members.ban(user.id, { reason: interaction.options.getString('razon') || 'Sin razón' });
-    return interaction.reply(`🔨 Baneado ${user.tag}`);
+    const user = interaction.options.getUser('user', true);
+    await interaction.guild.members.ban(user.id, { reason: interaction.options.getString('reason') || 'No reason provided' });
+    return interaction.reply(`🔨 Banned ${user.tag}`);
   }
   if (commandName === 'timeout') {
-    const m = interaction.options.getMember('usuario');
-    if (!m) return interaction.reply({ content: 'No encontrado.', ephemeral: true });
-    await m.timeout(interaction.options.getInteger('minutos', true) * 60_000, interaction.options.getString('razon') || 'Sin razón');
-    return interaction.reply(`⏱️ Aislado ${m.user.tag}`);
+    const m = interaction.options.getMember('user');
+    if (!m) return interaction.reply({ content: 'Member not found.', ephemeral: true });
+    await m.timeout(interaction.options.getInteger('minutes', true) * 60_000, interaction.options.getString('reason') || 'No reason provided');
+    return interaction.reply(`⏱️ Timed out ${m.user.tag}`);
   }
   if (commandName === 'clear') {
-    const d = await interaction.channel.bulkDelete(interaction.options.getInteger('cantidad', true), true);
-    return interaction.reply({ content: `🧹 Borrados ${d.size}.`, ephemeral: true });
+    const d = await interaction.channel.bulkDelete(interaction.options.getInteger('amount', true), true);
+    return interaction.reply({ content: `🧹 Deleted ${d.size} messages.`, ephemeral: true });
   }
   if (commandName === 'message') {
-    await interaction.channel.send(interaction.options.getString('texto', true));
-    return interaction.reply({ content: '✅', ephemeral: true });
+    await interaction.channel.send(interaction.options.getString('text', true));
+    return interaction.reply({ content: '✅ Message sent.', ephemeral: true });
   }
   if (commandName === 'ping') return interaction.reply(`🏓 ${Math.round(client.ws.ping)}ms`);
-  if (commandName === 'coinflip') return interaction.reply(Math.random() < 0.5 ? '🪙 Cara' : '🪙 Cruz');
+  if (commandName === 'coinflip') return interaction.reply(Math.random() < 0.5 ? '🪙 Heads' : '🪙 Tails');
   if (commandName === '8ball') {
-    const a = ['Sí.', 'No.', 'Quizás.', 'Pregunta luego.', 'Definitivamente.'];
+    const a = ['Yes.', 'No.', 'Maybe.', 'Ask again later.', 'Definitely.'];
     return interaction.reply(`🎱 ${a[Math.floor(Math.random() * a.length)]}`);
   }
   if (commandName === 'userinfo') {
-    const t = interaction.options.getUser('usuario') || interaction.user;
+    const t = interaction.options.getUser('user') || interaction.user;
     return interaction.reply(`👤 ${t.tag} (\`${t.id}\`)`);
   }
   if (commandName === 'serverinfo') {
-    return interaction.reply(`🏠 ${interaction.guild.name} (${interaction.guild.memberCount} miembros)`);
+    return interaction.reply(`🏠 ${interaction.guild.name} (${interaction.guild.memberCount} members)`);
   }
 });
 
