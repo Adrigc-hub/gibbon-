@@ -30,7 +30,8 @@ const {
   parseAfkButtonId
 } = require('./afk-utils');
 const {
-  memberTimerEmbedText,
+  memberTimerAnnouncement,
+  memberTimerProgress,
   memberTimerReached
 } = require('./member-timer');
 
@@ -148,7 +149,7 @@ const commands = [
             .addIntegerOption((option) =>
               option.setName('target').setDescription('Target member count').setRequired(true).setMinValue(1).setMaxValue(1000000))
             .addStringOption((option) =>
-              option.setName('message').setDescription('Message to show when the target is reached').setRequired(true).setMaxLength(4000))
+              option.setName('message').setDescription('Message to show when the target is reached').setRequired(true).setMaxLength(2000))
             .addChannelOption((option) =>
               option.setName('channel').setDescription('Channel for the announcement').setRequired(false)
                 .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
@@ -260,10 +261,13 @@ async function updateMemberTimer(guild, timer) {
       return;
     }
     const sentMessage = await channel.messages.fetch(timer.messageId);
-    const embed = reached
-      ? createEmbed('🎉 Member Milestone Reached', memberTimerEmbedText(timer.targetCount, currentCount, timer.message), EMBED_COLORS.success)
-      : createEmbed('🎯 Member Milestone', memberTimerEmbedText(timer.targetCount, currentCount, timer.message));
-    await sentMessage.edit({ embeds: [embed] });
+    await sentMessage.edit({
+      content: reached ? memberTimerAnnouncement(timer.message) : memberTimerProgress(currentCount),
+      embeds: [],
+      allowedMentions: reached
+        ? { parse: ['everyone', 'users', 'roles'] }
+        : { parse: [] }
+    });
     if (reached) {
       delete db.memberTimers[guild.id];
       saveDB();
@@ -471,6 +475,11 @@ client.on('interactionCreate', async (interaction) => {
     const targetCount = interaction.options.getInteger('target', true);
     const message = interaction.options.getString('message', true).trim();
     const channel = interaction.options.getChannel('channel') || interaction.channel;
+    if (db.memberTimers[interaction.guildId]) {
+      return replyEmbed(interaction, '⏳ A Member Timer Is Already Running',
+        'Wait for the current member announcement to finish before starting another timer.',
+        { color: EMBED_COLORS.warning, ephemeral: true });
+    }
     if (!channel?.isTextBased() || typeof channel.send !== 'function') {
       return replyEmbed(interaction, '❌ Invalid Channel', 'Choose a text or announcement channel for the member timer.', {
         color: EMBED_COLORS.warning,
@@ -480,12 +489,18 @@ client.on('interactionCreate', async (interaction) => {
 
     const currentCount = interaction.guild.memberCount || 0;
     const reached = memberTimerReached(targetCount, currentCount);
-    const embed = reached
-      ? createEmbed('🎉 Member Milestone Reached', memberTimerEmbedText(targetCount, currentCount, message), EMBED_COLORS.success)
-      : createEmbed('🎯 Member Milestone', memberTimerEmbedText(targetCount, currentCount, message));
+    if (reached) {
+      return replyEmbed(interaction, '❌ Choose a Future Member Count',
+        `Your server already has **${currentCount} members**. Choose a target higher than the current count; the announcement will stay private until that target is reached.`,
+        { color: EMBED_COLORS.warning, ephemeral: true });
+    }
+
     let sentMessage;
     try {
-      sentMessage = await channel.send({ embeds: [embed] });
+      sentMessage = await channel.send({
+        content: memberTimerProgress(currentCount),
+        allowedMentions: { parse: [] }
+      });
     } catch (error) {
       console.error('Could not create member milestone timer:', error);
       return replyEmbed(interaction, '❌ Could Not Create Timer', 'Check that the bot can send embeds in the selected channel, then try again.', {
@@ -494,20 +509,16 @@ client.on('interactionCreate', async (interaction) => {
       });
     }
 
-    if (!reached) {
-      db.memberTimers[interaction.guildId] = {
-        channelId: channel.id,
-        messageId: sentMessage.id,
-        targetCount,
-        message
-      };
-      saveDB();
-    }
-    return replyEmbed(interaction, reached ? '🎉 Milestone Already Reached' : '✅ Member Timer Started',
-      reached
-        ? `The milestone announcement was sent in ${channel}.`
-        : `The countdown is active in ${channel}. It will update when members join or leave.`,
-      { color: reached ? EMBED_COLORS.success : EMBED_COLORS.primary, ephemeral: true });
+    db.memberTimers[interaction.guildId] = {
+      channelId: channel.id,
+      messageId: sentMessage.id,
+      targetCount,
+      message
+    };
+    saveDB();
+    return replyEmbed(interaction, '✅ Member Timer Started',
+      `The public post will only show the current member count. Your announcement will stay hidden until the server reaches **${targetCount} members**.`,
+      { color: EMBED_COLORS.primary, ephemeral: true });
   }
   if (commandName === 'afk') {
     const reason = interaction.options.getString('reason', true).trim();
