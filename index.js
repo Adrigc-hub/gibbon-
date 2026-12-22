@@ -57,6 +57,31 @@ function loadDB() {
 const db = loadDB();
 const saveDB = () => fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2));
 
+const EMBED_COLORS = {
+  primary: 0x5865f2,
+  success: 0x57f287,
+  warning: 0xfee75c,
+  error: 0xed4245
+};
+
+function createEmbed(title, description, color = EMBED_COLORS.primary) {
+  const text = String(description);
+  return new EmbedBuilder()
+    .setColor(color)
+    .setTitle(title)
+    .setDescription(text.length > 4096 ? `${text.slice(0, 4093)}...` : text)
+    .setFooter({ text: 'Gibbon • Community Bot' })
+    .setTimestamp();
+}
+
+function replyEmbed(interaction, title, description, options = {}) {
+  const { color = EMBED_COLORS.primary, ephemeral = false, fields = [], thumbnail } = options;
+  const embed = createEmbed(title, description, color);
+  if (fields.length) embed.addFields(fields);
+  if (thumbnail) embed.setThumbnail(thumbnail);
+  return interaction.reply({ embeds: [embed], ephemeral });
+}
+
 function getUser(id) {
   if (!db.users[id]) db.users[id] = { balance: 500, bankrupt: false, loan: null, warns: 0 };
   return db.users[id];
@@ -90,11 +115,11 @@ function matchAutoReply(content) {
   ) {
     return 'beta_how';
   }
-  if (/\b(can i|could i|pls|please|give me)\b.*\b(beta|mod|staff|tester|helper)\b/.test(t) || /\b(beta|mod|staff)\s*\?$/.test(t)) {
-    return 'beg_role';
-  }
   if (/\bhow\b.*\b(get|join|become)\b.*\b(mod|staff|helper|admin)\b/.test(t)) {
     return 'staff_how';
+  }
+  if (/\b(can i|could i|pls|please|give me)\b.*\b(beta|mod|staff|tester|helper)\b/.test(t) || /\b(beta|mod|staff)\s*\?$/.test(t)) {
+    return 'beg_role';
   }
   if (/\b(when|release|date|launch|come out|drop)\b/.test(t) && (t.includes('release') || t.includes('when does') || t.includes('game'))) {
     return 'release';
@@ -106,6 +131,13 @@ const NON_ADMIN_COMMANDS = new Set([
   'slots', 'transfer', 'loan', 'repay', 'balance',
   'message', 'ping', 'coinflip', '8ball', 'userinfo', 'serverinfo'
 ]);
+
+const AUTO_REPLY_TITLES = {
+  beta_how: '🎮 How to Join the Beta',
+  staff_how: '🛡️ How to Join the Staff',
+  release: '📅 Release Date Update',
+  beg_role: '💬 About Role Requests'
+};
 
 const commands = [
   new SlashCommandBuilder()
@@ -119,7 +151,7 @@ const commands = [
         { name: 'release', value: 'release' },
         { name: 'beg_role', value: 'beg_role' }
       ))
-    .addStringOption((o) => o.setName('text').setDescription('New reply text').setRequired(true)),
+    .addStringOption((o) => o.setName('text').setDescription('New reply text').setRequired(true).setMaxLength(4000)),
   new SlashCommandBuilder()
     .setName('warns-channel')
     .setDescription('Set the moderation reports channel')
@@ -137,22 +169,22 @@ const commands = [
     .addUserOption((o) => o.setName('user').setDescription('User')),
   new SlashCommandBuilder().setName('kick').setDescription('Kick a member').setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addUserOption((o) => o.setName('user').setDescription('User').setRequired(true))
-    .addStringOption((o) => o.setName('reason').setDescription('Reason')),
+    .addStringOption((o) => o.setName('reason').setDescription('Reason').setMaxLength(1000)),
   new SlashCommandBuilder().setName('ban').setDescription('Ban a user').setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addUserOption((o) => o.setName('user').setDescription('User').setRequired(true))
-    .addStringOption((o) => o.setName('reason').setDescription('Reason')),
+    .addStringOption((o) => o.setName('reason').setDescription('Reason').setMaxLength(1000)),
   new SlashCommandBuilder().setName('timeout').setDescription('Timeout a member (minutes)').setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addUserOption((o) => o.setName('user').setDescription('User').setRequired(true))
     .addIntegerOption((o) => o.setName('minutes').setDescription('Minutes').setRequired(true).setMinValue(1))
-    .addStringOption((o) => o.setName('reason').setDescription('Reason')),
+    .addStringOption((o) => o.setName('reason').setDescription('Reason').setMaxLength(1000)),
   new SlashCommandBuilder().setName('clear').setDescription('Delete messages').setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addIntegerOption((o) => o.setName('amount').setDescription('1-100').setRequired(true).setMinValue(1).setMaxValue(100)),
   new SlashCommandBuilder().setName('message').setDescription('Send a message as Gibbon')
-    .addStringOption((o) => o.setName('text').setDescription('Message').setRequired(true)),
+    .addStringOption((o) => o.setName('text').setDescription('Message').setRequired(true).setMaxLength(4000)),
   new SlashCommandBuilder().setName('ping').setDescription('Show bot latency'),
   new SlashCommandBuilder().setName('coinflip').setDescription('Flip a coin'),
   new SlashCommandBuilder().setName('8ball').setDescription('Ask the magic 8-ball')
-    .addStringOption((o) => o.setName('question').setDescription('Question').setRequired(true)),
+    .addStringOption((o) => o.setName('question').setDescription('Question').setRequired(true).setMaxLength(1000)),
   new SlashCommandBuilder().setName('userinfo').setDescription('View user info')
     .addUserOption((o) => o.setName('user').setDescription('User')),
   new SlashCommandBuilder().setName('serverinfo').setDescription('View server info')
@@ -192,14 +224,12 @@ client.on('messageCreate', async (message) => {
     if (db.warnsChannelId) {
       const ch = message.guild.channels.cache.get(db.warnsChannelId);
       if (ch) {
-        const embed = new EmbedBuilder()
-          .setTitle('🚨 Gibbon Moderation')
-          .setColor(0xed4245)
+        const embed = createEmbed('🚨 Moderation Alert', 'A message was removed by the directed-profanity filter.', EMBED_COLORS.error)
           .addFields(
             { name: 'User', value: `${message.author}`, inline: true },
-            { name: 'Warns', value: `${p.warns}`, inline: true },
-            { name: 'Words', value: bad.join(', ') },
-            { name: 'Message', value: message.content.slice(0, 1000) || '[empty]' }
+            { name: 'Warning count', value: `${p.warns}`, inline: true },
+            { name: 'Matched words', value: bad.join(', ') },
+            { name: 'Removed message', value: message.content.slice(0, 1000) || '[empty]' }
           );
         await ch.send({ embeds: [embed] }).catch(() => {});
       }
@@ -208,15 +238,9 @@ client.on('messageCreate', async (message) => {
   }
 
   const replyKey = matchAutoReply(message.content);
-  if (replyKey === 'beta_how') {
-    const embed = new EmbedBuilder()
-      .setColor(0x5865f2)
-      .setTitle('🎮 How to Join the Beta')
-      .setDescription(db.autoReplies.beta_how)
-      .setFooter({ text: 'Gibbon • Beta Program' });
+  if (replyKey) {
+    const embed = createEmbed(AUTO_REPLY_TITLES[replyKey], db.autoReplies[replyKey]);
     await message.reply({ embeds: [embed], allowedMentions: { repliedUser: false } }).catch(() => {});
-  } else if (replyKey) {
-    await message.reply({ content: db.autoReplies[replyKey], allowedMentions: { repliedUser: false } }).catch(() => {});
   }
 });
 
@@ -224,11 +248,17 @@ client.on('interactionCreate', async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
   const { commandName } = interaction;
   if (!interaction.inGuild()) {
-    return interaction.reply({ content: 'This command can only be used in a server.', ephemeral: true });
+    return replyEmbed(interaction, '🏠 Server Only', 'This command can only be used in a server.', {
+      color: EMBED_COLORS.warning,
+      ephemeral: true
+    });
   }
   const isAdmin = interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ?? false;
   if (!isAdmin && !NON_ADMIN_COMMANDS.has(commandName)) {
-    return interaction.reply({ content: 'Only server administrators can use this command.', ephemeral: true });
+    return replyEmbed(interaction, '🔒 Administrator Only', 'Only server administrators can use this command.', {
+      color: EMBED_COLORS.error,
+      ephemeral: true
+    });
   }
 
   const u = getUser(interaction.user.id);
@@ -240,96 +270,215 @@ client.on('interactionCreate', async (interaction) => {
   if (commandName === 'auto-reply-edit') {
     db.autoReplies[interaction.options.getString('key', true)] = interaction.options.getString('text', true);
     saveDB();
-    return interaction.reply('✅ Auto-reply updated.');
+    return replyEmbed(interaction, '✅ Auto-Reply Updated', 'The selected automatic reply has been saved.', {
+      color: EMBED_COLORS.success
+    });
   }
   if (commandName === 'warns-channel') {
     db.warnsChannelId = interaction.options.getChannel('channel', true).id;
     saveDB();
-    return interaction.reply('✅ Moderation reports channel saved.');
+    return replyEmbed(interaction, '✅ Reports Channel Saved', 'Moderation alerts will be sent to the selected channel.', {
+      color: EMBED_COLORS.success
+    });
   }
   if (commandName === 'balance') {
     const t = interaction.options.getUser('user') || interaction.user;
     const p = getUser(t.id);
-    return interaction.reply(`💰 **${t.username}**: ${p.balance} | Bankrupt: **${p.bankrupt ? 'Yes' : 'No'}** | Loan: **${p.loan ? p.loan.amount : 0}**`);
+    return replyEmbed(interaction, '💰 Wallet Overview', `Here’s the current account status for **${t.username}**.`, {
+      fields: [
+        { name: 'Balance', value: `🪙 ${p.balance}`, inline: true },
+        { name: 'Bankrupt', value: p.bankrupt ? '⚠️ Yes' : '✅ No', inline: true },
+        { name: 'Active loan', value: p.loan ? `🏦 ${p.loan.amount}` : 'None', inline: true }
+      ]
+    });
   }
   if (commandName === 'slots') {
-    if (u.bankrupt) return interaction.reply('💀 You are bankrupt. You need a `/transfer`.');
+    if (u.bankrupt) {
+      return replyEmbed(interaction, '💀 Account Frozen', 'You are bankrupt. You need a `/transfer` before you can play.', {
+        color: EMBED_COLORS.error
+      });
+    }
     const bet = interaction.options.getInteger('bet', true);
-    if (u.balance < bet) return interaction.reply('❌ You do not have enough coins.');
+    if (u.balance < bet) {
+      return replyEmbed(interaction, '❌ Not Enough Coins', 'Your balance is too low for that bet.', {
+        color: EMBED_COLORS.warning,
+        fields: [
+          { name: 'Your balance', value: `🪙 ${u.balance}`, inline: true },
+          { name: 'Your bet', value: `🪙 ${bet}`, inline: true }
+        ]
+      });
+    }
     const sym = ['🍒', '🍋', '🔔', '💎', '7️⃣'];
     const r = [0, 1, 2].map(() => sym[Math.floor(Math.random() * sym.length)]);
     const pay = r[0] === r[1] && r[1] === r[2] ? bet * 4 : (r[0] === r[1] || r[1] === r[2] || r[0] === r[2] ? Math.floor(bet * 1.5) : 0);
     u.balance = u.balance - bet + pay;
     saveDB();
-    return interaction.reply(`🎰 [ ${r.join(' | ')} ] Balance: **${u.balance}**`);
+    const jackpot = r[0] === r[1] && r[1] === r[2];
+    const won = pay > 0;
+    return replyEmbed(interaction, jackpot ? '🎰 Jackpot!' : won ? '🎰 Nice Match!' : '🎰 Better Luck Next Time', `**${r.join('  |  ')}**`, {
+      color: won ? EMBED_COLORS.success : EMBED_COLORS.primary,
+      fields: [
+        { name: 'Bet', value: `🪙 ${bet}`, inline: true },
+        { name: 'Payout', value: `🪙 ${pay}`, inline: true },
+        { name: 'New balance', value: `🪙 ${u.balance}`, inline: true }
+      ]
+    });
   }
   if (commandName === 'transfer') {
-    if (u.bankrupt) return interaction.reply('💀 You are bankrupt.');
+    if (u.bankrupt) {
+      return replyEmbed(interaction, '💀 Transfer Unavailable', 'You are bankrupt and cannot send coins right now.', {
+        color: EMBED_COLORS.error
+      });
+    }
     const t = interaction.options.getUser('user', true);
     const amt = interaction.options.getInteger('amount', true);
-    if (t.id === interaction.user.id || u.balance < amt) return interaction.reply('❌ Invalid transfer.');
+    if (t.id === interaction.user.id || u.balance < amt) {
+      return replyEmbed(interaction, '❌ Transfer Unavailable', 'Choose another member and make sure you have enough coins.', {
+        color: EMBED_COLORS.warning
+      });
+    }
     const p = getUser(t.id);
     u.balance -= amt;
     p.balance += amt;
     p.bankrupt = false;
     saveDB();
-    return interaction.reply(`💸 Sent **${amt}** to ${t}.`);
+    return replyEmbed(interaction, '💸 Transfer Complete', `**${amt}** coins were sent to ${t}.`, {
+      color: EMBED_COLORS.success,
+      fields: [{ name: 'Your new balance', value: `🪙 ${u.balance}` }]
+    });
   }
   if (commandName === 'loan') {
-    if (u.bankrupt) return interaction.reply('💀 You are bankrupt.');
-    if (u.loan) return interaction.reply('❌ You already have an active loan.');
+    if (u.bankrupt) {
+      return replyEmbed(interaction, '💀 Loan Unavailable', 'You are bankrupt and cannot take out a loan.', {
+        color: EMBED_COLORS.error
+      });
+    }
+    if (u.loan) {
+      return replyEmbed(interaction, '🏦 Loan Already Active', 'Repay your current loan before taking out another one.', {
+        color: EMBED_COLORS.warning
+      });
+    }
     const amt = interaction.options.getInteger('amount', true);
     u.balance += amt;
     u.loan = { amount: amt, dueAt: Date.now() + 3600_000 };
     saveDB();
-    return interaction.reply(`🏦 You borrowed **${amt}** for 1 hour. Repay it with \`/repay\`.`);
+    return replyEmbed(interaction, '🏦 Loan Approved', `**${amt}** coins have been added to your wallet.`, {
+      color: EMBED_COLORS.success,
+      fields: [
+        { name: 'Due', value: 'In 1 hour', inline: true },
+        { name: 'Repay with', value: '`/repay`', inline: true }
+      ]
+    });
   }
   if (commandName === 'repay') {
-    if (!u.loan) return interaction.reply('You do not have a loan.');
-    if (u.balance < u.loan.amount) return interaction.reply('❌ You do not have enough coins.');
+    if (!u.loan) {
+      return replyEmbed(interaction, '🏦 No Active Loan', 'You do not have a loan to repay.', {
+        color: EMBED_COLORS.warning
+      });
+    }
+    if (u.balance < u.loan.amount) {
+      return replyEmbed(interaction, '❌ Payment Unavailable', 'You do not have enough coins to repay your loan.', {
+        color: EMBED_COLORS.warning,
+        fields: [
+          { name: 'Loan amount', value: `🪙 ${u.loan.amount}`, inline: true },
+          { name: 'Your balance', value: `🪙 ${u.balance}`, inline: true }
+        ]
+      });
+    }
     u.balance -= u.loan.amount;
     u.loan = null;
     u.bankrupt = false;
     saveDB();
-    return interaction.reply('✅ Loan repaid.');
+    return replyEmbed(interaction, '✅ Loan Repaid', 'Your loan has been paid in full.', {
+      color: EMBED_COLORS.success,
+      fields: [{ name: 'Remaining balance', value: `🪙 ${u.balance}` }]
+    });
   }
   if (commandName === 'kick') {
     const m = interaction.options.getMember('user');
-    if (!m) return interaction.reply({ content: 'Member not found.', ephemeral: true });
-    await m.kick(interaction.options.getString('reason') || 'No reason provided');
-    return interaction.reply(`👢 Kicked ${m.user.tag}`);
+    if (!m) {
+      return replyEmbed(interaction, '❌ Member Not Found', 'Choose a server member and try again.', {
+        color: EMBED_COLORS.warning,
+        ephemeral: true
+      });
+    }
+    const reason = interaction.options.getString('reason') || 'No reason provided';
+    await m.kick(reason);
+    return replyEmbed(interaction, '👢 Member Kicked', `**${m.user.tag}** was removed from the server.`, {
+      color: EMBED_COLORS.success,
+      fields: [{ name: 'Reason', value: reason }]
+    });
   }
   if (commandName === 'ban') {
     const user = interaction.options.getUser('user', true);
-    await interaction.guild.members.ban(user.id, { reason: interaction.options.getString('reason') || 'No reason provided' });
-    return interaction.reply(`🔨 Banned ${user.tag}`);
+    const reason = interaction.options.getString('reason') || 'No reason provided';
+    await interaction.guild.members.ban(user.id, { reason });
+    return replyEmbed(interaction, '🔨 Member Banned', `**${user.tag}** was banned from the server.`, {
+      color: EMBED_COLORS.success,
+      fields: [{ name: 'Reason', value: reason }]
+    });
   }
   if (commandName === 'timeout') {
     const m = interaction.options.getMember('user');
-    if (!m) return interaction.reply({ content: 'Member not found.', ephemeral: true });
-    await m.timeout(interaction.options.getInteger('minutes', true) * 60_000, interaction.options.getString('reason') || 'No reason provided');
-    return interaction.reply(`⏱️ Timed out ${m.user.tag}`);
+    if (!m) {
+      return replyEmbed(interaction, '❌ Member Not Found', 'Choose a server member and try again.', {
+        color: EMBED_COLORS.warning,
+        ephemeral: true
+      });
+    }
+    const minutes = interaction.options.getInteger('minutes', true);
+    const reason = interaction.options.getString('reason') || 'No reason provided';
+    await m.timeout(minutes * 60_000, reason);
+    return replyEmbed(interaction, '⏱️ Member Timed Out', `**${m.user.tag}** can rejoin the conversation after the timeout.`, {
+      color: EMBED_COLORS.success,
+      fields: [
+        { name: 'Duration', value: `${minutes} minute${minutes === 1 ? '' : 's'}`, inline: true },
+        { name: 'Reason', value: reason, inline: true }
+      ]
+    });
   }
   if (commandName === 'clear') {
-    const d = await interaction.channel.bulkDelete(interaction.options.getInteger('amount', true), true);
-    return interaction.reply({ content: `🧹 Deleted ${d.size} messages.`, ephemeral: true });
+    const amount = interaction.options.getInteger('amount', true);
+    const deleted = await interaction.channel.bulkDelete(amount, true);
+    return replyEmbed(interaction, '🧹 Messages Cleared', `Deleted **${deleted.size}** recent messages.`, {
+      color: EMBED_COLORS.success,
+      ephemeral: true
+    });
   }
   if (commandName === 'message') {
-    await interaction.channel.send(interaction.options.getString('text', true));
-    return interaction.reply({ content: '✅ Message sent.', ephemeral: true });
+    const text = interaction.options.getString('text', true);
+    await interaction.channel.send({ embeds: [createEmbed('📣 Community Announcement', text)] });
+    return replyEmbed(interaction, '✅ Announcement Posted', 'Your message has been shared in this channel.', {
+      color: EMBED_COLORS.success,
+      ephemeral: true
+    });
   }
-  if (commandName === 'ping') return interaction.reply(`🏓 ${Math.round(client.ws.ping)}ms`);
-  if (commandName === 'coinflip') return interaction.reply(Math.random() < 0.5 ? '🪙 Heads' : '🪙 Tails');
+  if (commandName === 'ping') {
+    return replyEmbed(interaction, '🏓 Pong!', `Round-trip latency: **${Math.round(client.ws.ping)} ms**.`);
+  }
+  if (commandName === 'coinflip') {
+    const result = Math.random() < 0.5 ? 'Heads' : 'Tails';
+    return replyEmbed(interaction, `🪙 ${result}!`, 'The coin has landed.');
+  }
   if (commandName === '8ball') {
     const a = ['Yes.', 'No.', 'Maybe.', 'Ask again later.', 'Definitely.'];
-    return interaction.reply(`🎱 ${a[Math.floor(Math.random() * a.length)]}`);
+    const question = interaction.options.getString('question', true);
+    return replyEmbed(interaction, '🎱 The Magic 8-Ball', `**${question}**\n\n${a[Math.floor(Math.random() * a.length)]}`);
   }
   if (commandName === 'userinfo') {
     const t = interaction.options.getUser('user') || interaction.user;
-    return interaction.reply(`👤 ${t.tag} (\`${t.id}\`)`);
+    return replyEmbed(interaction, '👤 Member Profile', `A quick look at **${t.username}**.`, {
+      fields: [
+        { name: 'Username', value: t.tag, inline: true },
+        { name: 'User ID', value: `\`${t.id}\``, inline: true }
+      ],
+      thumbnail: t.displayAvatarURL()
+    });
   }
   if (commandName === 'serverinfo') {
-    return interaction.reply(`🏠 ${interaction.guild.name} (${interaction.guild.memberCount} members)`);
+    return replyEmbed(interaction, '🏠 Server Overview', `Welcome to **${interaction.guild.name}**.`, {
+      fields: [{ name: 'Members', value: `👥 ${interaction.guild.memberCount}`, inline: true }]
+    });
   }
 });
 
