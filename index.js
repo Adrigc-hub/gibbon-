@@ -18,6 +18,7 @@ const { AudioCatalogError, createCatalogAudio } = require('./audio-catalog');
 const {
   AUTO_REPLY_DEFINITIONS,
   DEFAULT_AUTO_REPLIES,
+  loadAutoReplies,
   matchAutoReply
 } = require('./auto-replies');
 const {
@@ -34,6 +35,7 @@ const {
   memberTimerProgress,
   memberTimerReached
 } = require('./member-timer');
+const { addGuildWarning } = require('./moderation-warnings');
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
@@ -49,14 +51,8 @@ const DEFAULT_DB = {
   autoReplies: DEFAULT_AUTO_REPLIES,
   afk: {},
   memberTimers: {},
+  warnings: {},
   users: {}
-};
-
-const LEGACY_AUTO_REPLIES = {
-  beta_how: '🎮 want to join beta team? 🎮\nCheck if applications are open and follow the official announcement.',
-  staff_how: '🛡️ want to join the staff team?\nCheck if applications are open and follow the official announcement.',
-  release: "the game doesn't have a specific date for the release, check announcements for more information",
-  beg_role: 'pls dont beg for beta or staff. If applications are open, follow the official announcement without begging or asking for roles.'
 };
 
 function loadDB() {
@@ -65,16 +61,14 @@ function loadDB() {
     return structuredClone(DEFAULT_DB);
   }
   const raw = JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
-  const autoReplies = { ...DEFAULT_DB.autoReplies, ...(raw.autoReplies || {}) };
-  for (const [key, oldReply] of Object.entries(LEGACY_AUTO_REPLIES)) {
-    if (raw.autoReplies?.[key] === oldReply) autoReplies[key] = DEFAULT_DB.autoReplies[key];
-  }
+  const autoReplies = loadAutoReplies(raw.autoReplies);
   return {
     ...structuredClone(DEFAULT_DB),
     ...raw,
     autoReplies,
     afk: raw.afk || {},
     memberTimers: raw.memberTimers || {},
+    warnings: raw.warnings || {},
     songCreationChannels: raw.songCreationChannels || {},
     users: raw.users || {}
   };
@@ -196,6 +190,10 @@ const commands = [
   new SlashCommandBuilder().setName('repay').setDescription('Repay your loan'),
   new SlashCommandBuilder().setName('balance').setDescription('View a balance')
     .addUserOption((o) => o.setName('user').setDescription('User')),
+  new SlashCommandBuilder().setName('warn').setDescription('Record a server warning for a member')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addUserOption((o) => o.setName('user').setDescription('Member to warn').setRequired(true))
+    .addStringOption((o) => o.setName('reason').setDescription('Why they are being warned').setRequired(true).setMaxLength(1000)),
   new SlashCommandBuilder().setName('kick').setDescription('Kick a member').setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addUserOption((o) => o.setName('user').setDescription('User').setRequired(true))
     .addStringOption((o) => o.setName('reason').setDescription('Reason').setMaxLength(1000)),
@@ -780,6 +778,75 @@ client.on('interactionCreate', async (interaction) => {
     return replyEmbed(interaction, '✅ Loan Repaid', 'Your loan has been paid in full.', {
       color: EMBED_COLORS.success,
       fields: [{ name: 'Remaining balance', value: `🪙 ${u.balance}` }]
+    });
+  }
+  if (commandName === 'warn') {
+    const target = interaction.options.getMember('user');
+    const reason = interaction.options.getString('reason', true).trim();
+    if (!target || target.user.bot || target.id === interaction.user.id) {
+      return replyEmbed(interaction, '❌ Invalid Member', 'Choose another human member of this server to warn.', {
+        color: EMBED_COLORS.warning,
+        ephemeral: true
+      });
+    }
+    if (!reason) {
+      return replyEmbed(interaction, '❌ Add a Reason', 'Enter a short reason so the warning can be recorded clearly.', {
+        color: EMBED_COLORS.warning,
+        ephemeral: true
+      });
+    }
+
+    await interaction.deferReply({ ephemeral: true });
+    const { count } = addGuildWarning(db.warnings, interaction.guildId, target.id, {
+      reason,
+      moderatorId: interaction.user.id,
+      createdAt: new Date().toISOString()
+    });
+    saveDB();
+
+    let dmSent = true;
+    try {
+      await target.user.send({
+        embeds: [createEmbed('⚠️ Server Warning', `You received a warning in **${interaction.guild.name}**.`, EMBED_COLORS.warning)
+          .addFields(
+            { name: 'Reason', value: reason.slice(0, 1000) },
+            { name: 'Moderator', value: interaction.user.tag }
+          )],
+        allowedMentions: { parse: [] }
+      });
+    } catch (error) {
+      dmSent = false;
+      console.warn(`Could not DM warning to ${target.user.tag}:`, error.message);
+    }
+
+    const warningEmbed = createEmbed('⚠️ Member Warned', `${target} received a warning.`, EMBED_COLORS.warning)
+      .addFields(
+        { name: 'Warning number', value: `${count}`, inline: true },
+        { name: 'Moderator', value: interaction.user.tag, inline: true },
+        { name: 'Reason', value: reason.slice(0, 1000) }
+      );
+    let logSent = !db.warnsChannelId;
+    if (db.warnsChannelId) {
+      try {
+        const logChannel = await interaction.guild.channels.fetch(db.warnsChannelId);
+        if (logChannel?.isTextBased() && typeof logChannel.send === 'function') {
+          await logChannel.send({ embeds: [warningEmbed], allowedMentions: { parse: [] } });
+          logSent = true;
+        } else {
+          console.error('Configured moderation reports channel is not a writable text channel.');
+        }
+      } catch (error) {
+        console.error('Could not send the warning to the reports channel:', error);
+      }
+    }
+    const status = [
+      dmSent ? null : 'I could not DM the member.',
+      logSent ? null : 'I could not post in the configured reports channel.'
+    ].filter(Boolean);
+    return interaction.editReply({
+      embeds: [warningEmbed],
+      allowedMentions: { parse: [] },
+      content: status.length ? `Warning saved. ${status.join(' ')}` : 'Warning saved and sent to the member by DM.'
     });
   }
   if (commandName === 'kick') {
