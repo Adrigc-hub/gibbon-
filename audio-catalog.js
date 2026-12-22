@@ -1,17 +1,9 @@
-const OPENVERSE_API = 'https://api.openverse.org/v1';
+const COMMONS_API = 'https://commons.wikimedia.org/w/api.php';
 const SAMPLE_RATE = 22_050;
 const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
 const MAX_SEARCH_RESULTS = 20;
-const ALLOWED_AUDIO_HOSTS = [
-  'wikimedia.org',
-  'freesound.org',
-  'jamendo.com',
-  'ccmixter.org',
-  'archive.org'
-];
-
-let cachedAccessToken = null;
-let tokenExpiresAt = 0;
+const ALLOWED_AUDIO_HOST = 'wikimedia.org';
+const USER_AGENT = 'GibbonDiscordBot/1.0 (https://github.com/Adrigc-hub/gibbon-)';
 
 class AudioCatalogError extends Error {
   constructor(message, userMessage = message, options = {}) {
@@ -37,7 +29,7 @@ function validatePromptAndDuration(prompt, durationSeconds, category) {
 
 function isAllowedHost(hostname) {
   const host = hostname.toLowerCase();
-  return ALLOWED_AUDIO_HOSTS.some((domain) => host === domain || host.endsWith(`.${domain}`));
+  return host === ALLOWED_AUDIO_HOST || host.endsWith(`.${ALLOWED_AUDIO_HOST}`);
 }
 
 function isLicensedWav(asset) {
@@ -58,52 +50,52 @@ function selectLicensedWavs(results) {
   return (Array.isArray(results) ? results : []).filter(isLicensedWav);
 }
 
-async function getAccessToken(fetchFn) {
-  if (cachedAccessToken && Date.now() < tokenExpiresAt) return cachedAccessToken;
+function metadataText(metadata) {
+  return String(metadata?.value || '')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
-  const clientId = process.env.OPENVERSE_CLIENT_ID;
-  const clientSecret = process.env.OPENVERSE_CLIENT_SECRET;
-  if (!clientId || !clientSecret) {
-    throw new AudioCatalogError(
-      'Openverse OAuth credentials are not configured.',
-      'An administrator must add OPENVERSE_CLIENT_ID and OPENVERSE_CLIENT_SECRET in Railway.'
-    );
-  }
+function normalizeCommonsPage(page) {
+  const info = page?.imageinfo?.[0];
+  if (!page?.title || !info) return null;
+  const extmetadata = info.extmetadata || {};
+  const licenseName = metadataText(extmetadata.LicenseShortName).toLowerCase();
+  let license;
+  if (licenseName === 'cc0') license = 'cc0';
+  else if (['public domain', 'public domain mark', 'pdm', 'pd'].includes(licenseName)) license = 'pdm';
+  else return null;
 
-  const response = await fetchFn(`${OPENVERSE_API}/auth_tokens/token/`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      grant_type: 'client_credentials',
-      client_id: clientId,
-      client_secret: clientSecret
-    }),
-    signal: AbortSignal.timeout(10_000)
-  });
-  if (!response.ok) {
-    throw new AudioCatalogError(
-      `Openverse authentication failed with status ${response.status}.`,
-      'Openverse could not sign in. Check the API credentials in Railway.'
-    );
-  }
-
-  const tokenData = await response.json();
-  if (!tokenData.access_token || !Number.isFinite(tokenData.expires_in)) {
-    throw new AudioCatalogError('Openverse returned an invalid access token.');
-  }
-  cachedAccessToken = tokenData.access_token;
-  tokenExpiresAt = Date.now() + Math.max(0, tokenData.expires_in - 60) * 1000;
-  return cachedAccessToken;
+  const title = page.title.replace(/^File:/i, '');
+  return {
+    title,
+    creator: metadataText(extmetadata.Artist) || 'Unknown creator',
+    license,
+    license_url: metadataText(extmetadata.LicenseUrl) ||
+      (license === 'cc0'
+        ? 'https://creativecommons.org/publicdomain/zero/1.0/'
+        : 'https://creativecommons.org/publicdomain/mark/1.0/'),
+    filetype: info.mime === 'audio/wav' || info.mime === 'audio/x-wav' ? 'wav' : '',
+    filesize: info.size,
+    url: info.url,
+    foreign_landing_url: `https://commons.wikimedia.org/wiki/${encodeURIComponent(page.title.replace(/ /g, '_'))}`
+  };
 }
 
 async function readResponseLimited(response) {
   const contentLength = Number(response.headers.get('content-length'));
   if (Number.isFinite(contentLength) && contentLength > MAX_SOURCE_BYTES) {
-    throw new AudioCatalogError('Openverse audio file exceeds the download size limit.');
+    throw new AudioCatalogError('Wikimedia Commons audio file exceeds the download size limit.');
   }
   if (!response.body?.getReader) {
     const buffer = Buffer.from(await response.arrayBuffer());
-    if (buffer.length > MAX_SOURCE_BYTES) throw new AudioCatalogError('Openverse audio file exceeds the download size limit.');
+    if (buffer.length > MAX_SOURCE_BYTES) throw new AudioCatalogError('Wikimedia Commons audio file exceeds the download size limit.');
     return buffer;
   }
 
@@ -116,7 +108,7 @@ async function readResponseLimited(response) {
     totalBytes += value.byteLength;
     if (totalBytes > MAX_SOURCE_BYTES) {
       await reader.cancel();
-      throw new AudioCatalogError('Openverse audio file exceeds the download size limit.');
+      throw new AudioCatalogError('Wikimedia Commons audio file exceeds the download size limit.');
     }
     chunks.push(Buffer.from(value));
   }
@@ -131,6 +123,7 @@ async function downloadWav(asset, fetchFn) {
     }
     const response = await fetchFn(currentUrl, {
       redirect: 'manual',
+      headers: { 'User-Agent': USER_AGENT },
       signal: AbortSignal.timeout(15_000)
     });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
@@ -299,18 +292,22 @@ async function requestJson(url, options, fetchFn, requestName) {
 
 async function createCatalogAudio(prompt, category, durationSeconds, seed = Date.now(), fetchFn = globalThis.fetch) {
   validatePromptAndDuration(prompt, durationSeconds, category);
-  const accessToken = await getAccessToken(fetchFn);
-  const searchUrl = new URL(`${OPENVERSE_API}/audio/`);
-  searchUrl.searchParams.set('q', prompt);
-  searchUrl.searchParams.set('categories', category);
-  searchUrl.searchParams.set('license', 'cc0,pdm');
-  searchUrl.searchParams.set('extension', 'wav');
-  searchUrl.searchParams.set('page_size', `${MAX_SEARCH_RESULTS}`);
+  const searchUrl = new URL(COMMONS_API);
+  searchUrl.searchParams.set('action', 'query');
+  searchUrl.searchParams.set('generator', 'search');
+  searchUrl.searchParams.set('gsrnamespace', '6');
+  searchUrl.searchParams.set('gsrlimit', `${MAX_SEARCH_RESULTS}`);
+  searchUrl.searchParams.set('gsrsearch', `${prompt} filemime:audio/wav`);
+  searchUrl.searchParams.set('prop', 'imageinfo');
+  searchUrl.searchParams.set('iiprop', 'url|mime|size|extmetadata');
+  searchUrl.searchParams.set('format', 'json');
+  searchUrl.searchParams.set('formatversion', '2');
 
   const searchData = await requestJson(searchUrl, {
-    headers: { Authorization: `Bearer ${accessToken}` }
-  }, fetchFn, 'Openverse audio search');
-  const candidates = selectLicensedWavs(searchData.results);
+    headers: { 'User-Agent': USER_AGENT }
+  }, fetchFn, 'Wikimedia Commons audio search');
+  const pages = searchData.query?.pages || [];
+  const candidates = selectLicensedWavs(pages.map(normalizeCommonsPage));
   if (!candidates.length) {
     throw new AudioCatalogError(
       `No CC0 or public-domain WAV clips found for "${prompt}".`,
@@ -329,7 +326,7 @@ async function createCatalogAudio(prompt, category, durationSeconds, seed = Date
     }
   }
   throw new AudioCatalogError(
-    'Openverse results could not be downloaded or remixed as WAV audio.',
+    'Wikimedia Commons results could not be downloaded or remixed as WAV audio.',
     'Matching clips were found, but none could be downloaded and remixed. Please try another prompt.',
     { cause: lastError }
   );
