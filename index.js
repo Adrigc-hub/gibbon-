@@ -2,13 +2,16 @@ const fs = require('fs');
 const path = require('path');
 const {
   Client,
+  ChannelType,
   GatewayIntentBits,
   REST,
   Routes,
   EmbedBuilder,
+  AttachmentBuilder,
   SlashCommandBuilder,
   PermissionFlagsBits
 } = require('discord.js');
+const { generateSong, generateSound } = require('./audio-generator');
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
@@ -20,6 +23,7 @@ if (!TOKEN || !CLIENT_ID) {
 const DB_PATH = path.join(process.env.DATA_DIR || __dirname, 'gibbon-db.json');
 const DEFAULT_DB = {
   warnsChannelId: null,
+  songCreationChannels: {},
   autoReplies: {
     beta_how: 'Beta applications open periodically. Keep an eye on this server’s announcements for application dates and instructions. When applications are open, follow the instructions in the announcement. Please don’t ask staff for a Beta role—thanks for understanding!',
     staff_how: 'Staff applications open periodically. Keep an eye on this server’s announcements for application dates and instructions. When applications are open, follow the instructions in the announcement.',
@@ -50,6 +54,7 @@ function loadDB() {
     ...structuredClone(DEFAULT_DB),
     ...raw,
     autoReplies,
+    songCreationChannels: raw.songCreationChannels || {},
     users: raw.users || {}
   };
 }
@@ -129,7 +134,7 @@ function matchAutoReply(content) {
 
 const NON_ADMIN_COMMANDS = new Set([
   'slots', 'transfer', 'loan', 'repay', 'balance',
-  'message', 'ping', 'coinflip', '8ball', 'userinfo', 'serverinfo'
+  'message', 'ping', 'coinflip', '8ball', 'userinfo', 'serverinfo', 'create'
 ]);
 
 const AUTO_REPLY_TITLES = {
@@ -157,6 +162,21 @@ const commands = [
     .setDescription('Set the moderation reports channel')
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addChannelOption((o) => o.setName('channel').setDescription('Channel').setRequired(true)),
+  new SlashCommandBuilder()
+    .setName('selectsongcreationchannel')
+    .setDescription('Choose where generated songs and sounds are posted')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addChannelOption((o) => o.setName('channel').setDescription('Audio creation channel').setRequired(true)
+      .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
+  new SlashCommandBuilder()
+    .setName('create')
+    .setDescription('Create an original instrumental song or sound effect')
+    .addSubcommand((s) => s.setName('songs').setDescription('Compose an original instrumental song')
+      .addStringOption((o) => o.setName('prompt').setDescription('Describe the mood, style, and instruments').setRequired(true).setMaxLength(500))
+      .addIntegerOption((o) => o.setName('seconds').setDescription('Length in seconds (10-30)').setMinValue(10).setMaxValue(30)))
+    .addSubcommand((s) => s.setName('sounds').setDescription('Create an original sound effect')
+      .addStringOption((o) => o.setName('prompt').setDescription('Describe the sound effect').setRequired(true).setMaxLength(500))
+      .addIntegerOption((o) => o.setName('seconds').setDescription('Length in seconds (1-8)').setMinValue(1).setMaxValue(8))),
   new SlashCommandBuilder().setName('slots').setDescription('Play the slot machine')
     .addIntegerOption((o) => o.setName('bet').setDescription('Bet').setRequired(true).setMinValue(10)),
   new SlashCommandBuilder().setName('transfer').setDescription('Transfer coins')
@@ -193,6 +213,9 @@ const commands = [
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent]
 });
+
+const AUDIO_CREATION_COOLDOWN_MS = 30_000;
+const audioCreationCooldowns = new Map();
 
 setInterval(() => {
   const now = Date.now();
@@ -279,6 +302,95 @@ client.on('interactionCreate', async (interaction) => {
     saveDB();
     return replyEmbed(interaction, '✅ Reports Channel Saved', 'Moderation alerts will be sent to the selected channel.', {
       color: EMBED_COLORS.success
+    });
+  }
+  if (commandName === 'selectsongcreationchannel') {
+    const channel = interaction.options.getChannel('channel', true);
+    if (!channel.isTextBased() || typeof channel.send !== 'function') {
+      return replyEmbed(interaction, '❌ Invalid Channel', 'Choose a text or announcement channel for generated audio.', {
+        color: EMBED_COLORS.warning,
+        ephemeral: true
+      });
+    }
+    db.songCreationChannels[interaction.guildId] = channel.id;
+    saveDB();
+    return replyEmbed(interaction, '✅ Audio Channel Saved', `Generated songs and sounds will be posted in ${channel}.`, {
+      color: EMBED_COLORS.success,
+      ephemeral: true
+    });
+  }
+  if (commandName === 'create') {
+    const channelId = db.songCreationChannels[interaction.guildId];
+    if (!channelId) {
+      return replyEmbed(interaction, '🎵 Choose an Audio Channel First', 'An administrator must run `/selectsongcreationchannel` before audio can be created.', {
+        color: EMBED_COLORS.warning,
+        ephemeral: true
+      });
+    }
+
+    const now = Date.now();
+    const cooldownKey = `${interaction.guildId}:${interaction.user.id}`;
+    const cooldownEndsAt = audioCreationCooldowns.get(cooldownKey) || 0;
+    if (now < cooldownEndsAt) {
+      const secondsLeft = Math.ceil((cooldownEndsAt - now) / 1000);
+      return replyEmbed(interaction, '⏳ Take a Short Break', `You can create another audio clip in **${secondsLeft} seconds**.`, {
+        color: EMBED_COLORS.warning,
+        ephemeral: true
+      });
+    }
+
+    for (const [key, expiry] of audioCreationCooldowns) {
+      if (expiry <= now) audioCreationCooldowns.delete(key);
+    }
+    audioCreationCooldowns.set(cooldownKey, now + AUDIO_CREATION_COOLDOWN_MS);
+    await interaction.deferReply({ ephemeral: true });
+
+    let channel;
+    try {
+      channel = await interaction.guild.channels.fetch(channelId);
+    } catch (error) {
+      console.error('Could not fetch the configured audio channel:', error);
+      return interaction.editReply({
+        embeds: [createEmbed('❌ Audio Channel Unavailable', 'Check the channel configuration and bot permissions, then try again.', EMBED_COLORS.error)]
+      });
+    }
+    if (!channel?.isTextBased() || typeof channel.send !== 'function') {
+      return interaction.editReply({
+        embeds: [createEmbed('❌ Audio Channel Unavailable', 'Ask an administrator to choose a new audio channel with `/selectsongcreationchannel`.', EMBED_COLORS.error)]
+      });
+    }
+
+    const kind = interaction.options.getSubcommand();
+    const prompt = interaction.options.getString('prompt', true);
+    const seconds = interaction.options.getInteger('seconds') || (kind === 'songs' ? 15 : 4);
+    const seed = (Date.now() ^ Math.floor(Math.random() * 0x1_0000_0000)) >>> 0;
+    const isSong = kind === 'songs';
+    const audio = isSong
+      ? generateSong(prompt, seconds, seed)
+      : generateSound(prompt, seconds, seed);
+    const attachment = new AttachmentBuilder(audio, {
+      name: `gibbon-original-${isSong ? 'song' : 'sound'}.wav`,
+      description: `Original ${isSong ? 'instrumental song' : 'sound effect'}: ${prompt}`
+    });
+    const title = isSong ? '🎼 Original Instrumental' : '🔊 Original Sound Effect';
+    const audioEmbed = createEmbed(title, `**Prompt:** ${prompt}`)
+      .addFields({ name: 'Length', value: `${seconds} seconds`, inline: true });
+
+    try {
+      await channel.send({
+        embeds: [audioEmbed],
+        files: [attachment],
+        allowedMentions: { parse: [] }
+      });
+    } catch (error) {
+      console.error('Could not post generated audio:', error);
+      return interaction.editReply({
+        embeds: [createEmbed('❌ Could Not Post Audio', 'The bot could not send the audio file. Check that it can attach files and send embeds in the selected channel.', EMBED_COLORS.error)]
+      });
+    }
+
+    return interaction.editReply({
+      embeds: [createEmbed('✅ Audio Created', `Your original ${isSong ? 'instrumental' : 'sound effect'} is ready in ${channel}.`, EMBED_COLORS.success)]
     });
   }
   if (commandName === 'balance') {
